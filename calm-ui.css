@@ -335,3 +335,93 @@ input[type=checkbox]{accent-color:#386a50}
 }
 @media(prefers-reduced-motion:reduce){.page-stack.page-enter,#modal-root:not(:has(.ws-receipt)) .dialog{animation:none!important}}
 @media print{#pbws-connection{display:none!important}}
+
+/* Identidade 2026: aplicação financeira, sóbria e contemporânea. */
+:root{--bg:#f5f6f8;--surface:#fff;--surface2:#eef1f5;--line:#e2e6eb;--muted:#677383;--green:#15734e;--radius:18px;color:#182735;background:var(--bg);font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+html,body,.workspace{background:var(--bg);color:#172635}
+.sidebar{background:#142c29;border-color:#142c29;padding:22px 16px}
+.sidebar .brand-initials{background:#d7f3e3;color:#1a513d;border-radius:13px}
+.sidebar .brand-word,.sidebar .brand-word span{color:#f4fbf8}
+.sidebar .brand-word small,.sidebar .side-foot,.sidebar .side-foot b{color:#b7cec4}
+.sidebar .side-foot{background:#ffffff0b;border:1px solid #ffffff19;border-radius:14px}
+.side-nav{gap:5px}
+.sidebar .nav-action{color:#c1d3cd;border:1px solid transparent;border-radius:11px;padding:12px 14px;font-weight:600}
+.sidebar .nav-action:hover,.sidebar .nav-action.active{background:#ffffff16;color:#fff;border-color:#ffffff13}
+.sidebar .nav-action.active{box-shadow:inset 3px 0 #79d3a5;font-weight:750}
+.topbar{background:#ffffffed;border-color:#e2e6eb;backdrop-filter:blur(18px)}
+.topbar-title h1,.page-heading h2{color:#182735;letter-spacing:-.035em}
+.topbar-title p,.page-heading p,.cell-sub,.list-entry small,.muted{color:#697687}
+.page-heading h2{font-size:clamp(24px,3vw,32px);font-weight:800}
+.page-heading p{font-size:14px}
+#app-main{max-width:1500px;margin:auto;padding:clamp(16px,3vw,36px)}
+.page-stack{gap:20px}
+.stat-grid{gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
+.stat-card{min-height:116px;border:1px solid #e3e7ec;border-radius:18px;padding:18px 20px;background:#fff;box-shadow:0 4px 16px #17263506}
+.stat-card.highlight{border:1px solid #bdd9ca;background:linear-gradient(145deg,#f7fffa,#eaf5ee)}
+.stat-label{font-weight:600;font-size:12px;color:#677383}
+.stat-value{color:#162c36;font-size:clamp(21px,2.5vw,31px);font-weight:800;letter-spacing:-.045em;font-variant-numeric:tabular-nums}
+.panel,.home-shortcuts,.selection-toolbar,.feedback-item{border:1px solid #e2e7ed;border-radius:18px;background:#fff;box-shadow:0 4px 18px #142c2906}
+.panel-top{padding:19px 22px;border-color:#edf0f3}.panel-title{color:#22333f;font-size:16px;font-weight:750}
+.panel-body{padding:19px 22px}
+.btn{border-radius:12px;background:#16694b;border-color:#16694b;min-height:46px;font-weight:650;box-shadow:0 2px 5px #16694b13}
+.btn:hover:not(:disabled){background:#11563d;border-color:#11563d}
+.btn.secondary{background:#fff;color:#2e4b47;border-color:#dbe3e5;box-shadow:none}
+.btn.secondary:hover:not(:disabled){background:#f0f5f3;border-color:#cedcd6}
+.btn.danger{background:#fff;color:#a24245;border-color:#f0d6d7;box-shadow:none}
+input,select,textarea{border-radius:11px;border-color:#dce3e9;color:#192e39;background:#fff}
+input:focus,select:focus,textarea:focus{border-color:#43896b;box-shadow:0 0 0 3px #15734e15}
+.field{color:#354650}
+th{background:#f7f9fb;color:#697786;border-color:#e8edf1;font-size:10px}
+td{color:#253642;border-color:#edf0f3}
+tbody tr:hover{background:#f8fafb}
+.cell-main,.list-entry strong{color:#243541}
+.note{border-radius:12px;background:#f2f6f8;color:#465c69;border-color:#e2e9ee}
+.note.warn{background:#fff8ed;color:#8b601f;border-color:#f4e4c8}
+.home-help{background:#edf2f4;border-color:#e2e9ed;color:#506673}
+.home-shortcuts .btn-row{gap:10px}
+.badge{border-radius:999px;font-weight:650}
+.credit-hero{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:20px;padding:28px;border-radius:22px;color:#fff;background:linear-gradient(125deg,#142c29 0%,#205945 100%);box-shadow:0 10px 28px #173c3220}
+.credit-hero>div:first-child{display:grid;gap:7px;min-width:0}
+.credit-hero .eyebrow{color:#c5e7d6;letter-spacing:.045em;font-size:11px}
+.credit-hero strong{font-size:clamp(31px,5vw,44px);letter-spacing:-.055em;line-height:1.15;font-variant-numeric:tabular-nums}
+.credit-hero small{font-size:12px;color:#c6dbd1}
+.credit-hero .btn{background:#e4f7eb;color:#17533a;border-color:#e4f7eb}
+.credit-hero .btn.secondary{background:#ffffff12;color:#fff;border-color:#ffffff35}
+.credit-hero .btn:hover:not(:disabled){background:#fff;color:#173b30;border-color:#fff}
+.credit-movements{display:grid;gap:0}
+.credit-movement{display:flex;gap:12px;align-items:center;padding:15px 0;border-bottom:1px solid #edf0f3;min-width:0}
+.credit-movement:last-child{border:0}
+.credit-movement-icon{width:38px;height:38px;border-radius:13px;display:grid;place-items:center;flex:none;font-size:20px;font-weight:650;background:#f0f2f5;color:#536372}
+.credit-movement-icon.positive{background:#e8f6ee;color:#1b7650}
+.credit-movement strong{display:block;color:#203340;font-size:14px}
+.credit-movement small{display:block;color:#6b7887;font-size:12px;margin-top:4px;overflow-wrap:anywhere}
+.credit-movement .text-right{flex:0 0 auto;max-width:42%}
+.credit-movement .money-positive{color:#19764e}
+#pbws-help-fab{background:#16694b;border:2px solid white;box-shadow:0 5px 18px #132d2940}
+#modal-root{background:#172d3770;backdrop-filter:blur(6px)}
+#modal-root:not(:has(.ws-receipt)) .dialog{border-radius:22px;border-color:#e1e7eb;box-shadow:0 20px 60px #172d3730}
+#modal-root:not(:has(.ws-receipt)) .dialog-footer{background:#f8fafb}
+@media(max-width:850px){
+ .topbar{padding:12px 15px}
+ #app-main{padding:16px 13px 84px}
+ .page-stack{gap:15px}
+ .page-heading h2{font-size:25px}
+ .stat-grid,.stat-grid-simple{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ .stat-card{padding:15px 12px;min-height:99px;border-radius:15px}
+ .stat-value{font-size:clamp(20px,5vw,26px);overflow-wrap:anywhere}
+ .stat-label{font-size:11px;line-height:1.4}
+ .panel,.home-shortcuts,.selection-toolbar{border-radius:16px}
+ .panel-top,.panel-body{padding:15px}
+ .credit-hero{padding:22px 18px;border-radius:19px}
+ .credit-hero .btn-row{width:100%;display:flex;flex-wrap:wrap}
+ .credit-hero .btn{flex:1;min-height:44px;white-space:normal}
+ .credit-movement{gap:9px}
+ .credit-movement-icon{width:32px;height:32px;border-radius:11px;font-size:18px}
+ .credit-movement strong{font-size:13px}.credit-movement small{font-size:11px}
+ .bottom-nav{background:#fff;border-color:#e1e6ec;box-shadow:0 -4px 20px #18273508}
+ .bottom-nav>.nav-action.active,.nav-more-toggle.active{background:#e9f4ed;color:#16694b}
+ #modal-root:not(:has(.ws-receipt)) .dialog{border-radius:22px 22px 0 0}
+ .settlement-layout tr[data-search],.sales-layout tbody tr{border-color:#e2e7ed;border-radius:15px;box-shadow:0 3px 12px #18273507}
+ .settlement-layout td:nth-child(1),.sales-layout tbody td:nth-child(1){background:#f2f5f8}
+}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
