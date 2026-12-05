@@ -17,17 +17,19 @@ const MENU = [
   ['expenses', '◈', 'Despesas'],
   ['reports', '▥', 'Relatórios'],
   ['warranties', '♢', 'Garantias'],
-  ['activity', '◷', 'Histórico']
+  ['activity', '◷', 'Histórico'],
+  ['feedback', '?', 'Feedback']
 ];
 const CATEGORIES = { gasoline: 'Gasolina', delivery: 'Entregas', recovery_parts: 'Peças de recuperação', materials: 'Materiais', other: 'Outros' };
 const METHODS = { pix: 'PIX', cash: 'Dinheiro', card: 'Cartão', transfer: 'Transferência', other: 'Outro' };
 const titles = Object.fromEntries(MENU.map(x => [x[0], x[2]]));
 let api = null, user = null, role = null, current = (new URLSearchParams(location.search).get('view') || 'dashboard');
 if(!MENU.some(x=>x[0]===current))current='dashboard';
-let rows = { batteries: [], sales: [], settlements: [], batches: [], batchItems: [], expenses: [], events: [], activity: [], expenseEvents: [], staff: [], saleRevisions: [], powerExpenses: [], powerExpenseEvents: [], financialReviews: [], financialReviewEvents: [], vales: [], valeAllocations: [], allSales: [], allSettlements: [], creditEvents: [] };
+let rows = { batteries: [], sales: [], settlements: [], batches: [], batchItems: [], expenses: [], events: [], activity: [], expenseEvents: [], staff: [], saleRevisions: [], powerExpenses: [], powerExpenseEvents: [], financialReviews: [], financialReviewEvents: [], vales: [], valeAllocations: [], allSales: [], allSettlements: [], creditEvents: [], feedback: [], feedbackUpdates: [] };
 let refreshing = false, submitting = false, ready = false, timer = null, report = null;
 let selectedSettle = new Set();
 let expenseBranch='ws';
+let feedbackFilter='all',feedbackError=false;
 let activeReceipt=null;
 let draftStore=null;
 let draftCache={sale:null,historical_sale:null};
@@ -359,7 +361,8 @@ window.addEventListener('pbws:logout',()=>{
   const oldApi=api;
   clearTimeout(draftSaveTimer);
   activeSaleDraft=null;draftStore=null;draftCache={sale:null,historical_sale:null};
-  api=null;user=null;role=null;ready=false;report=null;rows={batteries:[],sales:[],settlements:[],batches:[],batchItems:[],expenses:[],events:[],activity:[],expenseEvents:[],staff:[],saleRevisions:[],powerExpenses:[],powerExpenseEvents:[],financialReviews:[],financialReviewEvents:[],vales:[],valeAllocations:[],allSales:[],allSettlements:[],creditEvents:[]};
+  api=null;user=null;role=null;ready=false;report=null;rows={batteries:[],sales:[],settlements:[],batches:[],batchItems:[],expenses:[],events:[],activity:[],expenseEvents:[],staff:[],saleRevisions:[],powerExpenses:[],powerExpenseEvents:[],financialReviews:[],financialReviewEvents:[],vales:[],valeAllocations:[],allSales:[],allSettlements:[],creditEvents:[],feedback:[],feedbackUpdates:[]};
+  feedbackFilter='all';feedbackError=false;
   selectedSettle.clear();settlementMonth=monthKey(new Date());if(timer)clearInterval(timer);timer=null;
   clearTimeout(liveRefreshDebounce);
   if(liveChannel && oldApi)void oldApi.removeChannel(liveChannel);
@@ -385,6 +388,8 @@ async function loadAll(silent=false) {
     ['vales',api.from('ws_vales').select('*').order('created_at',{ascending:false})],
     ['valeAllocations',api.from('ws_vale_allocations').select('*')],
     ['creditEvents',api.from('ws_credit_events').select('*').order('occurred_at',{ascending:false})],
+    ['feedback',api.from('pbws_feedback').select('*').order('created_at',{ascending:false})],
+    ['feedbackUpdates',api.from('pbws_feedback_updates').select('*').order('created_at',{ascending:true})],
     ['staff',api.rpc('get_power_ws_team')]
   ];
   if(canViewWSExpenses()) requests.push(
@@ -397,9 +402,10 @@ async function loadAll(silent=false) {
   );
   try {
     const resolved=await Promise.all(requests.map(async([key,promise])=>({key,...await promise})));
-    const failed=resolved.find(x=>x.error);
+    feedbackError=resolved.some(x=>x.error&&['feedback','feedbackUpdates'].includes(x.key));
+    const failed=resolved.find(x=>x.error&&!['feedback','feedbackUpdates'].includes(x.key));
     if(failed) throw new Error(failed.key+': '+explain(failed.error));
-    for(const x of resolved)rows[x.key]=x.data || [];
+    for(const x of resolved)if(!x.error)rows[x.key]=x.data || [];
     // Vendas canceladas ficam preservadas no banco e na auditoria, mas nao contam na operacao.
     rows.allSales=rows.sales;rows.allSettlements=rows.settlements;
     rows.sales=rows.sales.filter(s=>!s.cancelled_at);
@@ -417,11 +423,47 @@ async function loadAll(silent=false) {
 }
 function render() {
   if(!api||!ready) return;
-  nav(); const titlesDetails={dashboard:'A operação em tempo real',sales:'Todas as vendas registradas',settlements:'Valores devidos à Power após as vendas',credits:'Créditos de pagamentos excedentes do Wanderson',expenses:'Custos operacionais da WS',reports:'Fechamento financeiro e indicadores',warranties:'Garantias e prazos registrados',activity:'Registro de alterações e responsáveis'};
+  nav(); const titlesDetails={dashboard:'A operação em tempo real',sales:'Todas as vendas registradas',settlements:'Valores devidos à Power após as vendas',credits:'Créditos de pagamentos excedentes do Wanderson',expenses:'Custos operacionais da WS',reports:'Fechamento financeiro e indicadores',warranties:'Garantias e prazos registrados',activity:'Registro de alterações e responsáveis',feedback:'Ajuda, sugestões e problemas do sistema'};
   $('#heading').textContent=titles[current] || 'Visão geral';
   $('#subtitle').textContent=titlesDetails[current]||'Controle compartilhado';
-  const fn={dashboard:dashboardView,sales:salesView,settlements:settlementView,credits:creditView,expenses:expenseView,reports:reportView,warranties:warrantyView,activity:activityView}[current]||dashboardView;
+  const fn={dashboard:dashboardView,sales:salesView,settlements:settlementView,credits:creditView,expenses:expenseView,reports:reportView,warranties:warrantyView,activity:activityView,feedback:feedbackView}[current]||dashboardView;
   $('#app-main').innerHTML='<div class="page-stack">'+fn()+'</div>';
+  const help=$('#pbws-help-fab');if(help){help.hidden=!['ws','power','admin'].includes(role);help.setAttribute('aria-label',role==='admin'?'Abrir central de feedback':'Ajuda e feedback');const n=rows.feedback.filter(f=>f.status==='open').length;const count=$('#pbws-help-count');count.hidden=role!=='admin'||n===0;count.textContent=n>99?'99+':String(n);}
+}
+const feedbackCategories={bug:'Problema / bug',suggestion:'Sugestão',question:'Dúvida'};
+const feedbackStatuses={open:'Enviado',reviewing:'Em análise',resolved:'Resolvido'};
+function feedbackView(){
+ const admin=role==='admin',items=rows.feedback.filter(f=>feedbackFilter==='all'||f.status===feedbackFilter);
+ const list=items.map(f=>{
+ const updates=rows.feedbackUpdates.filter(u=>u.feedback_id===f.id);
+ return '<article class="feedback-item"><div class="feedback-top"><strong>'+esc(feedbackCategories[f.category]||f.category)+'</strong>'+statusBadge(feedbackStatuses[f.status]||f.status,f.status==='resolved'?'green':f.status==='reviewing'?'yellow':'gray')+'</div>'+
+ '<small class="cell-sub">'+esc(admin?staffName(f.author_id):'Você')+' · '+esc(titles[f.page]||f.page)+' · '+stamp(f.created_at)+'</small>'+
+ '<p class="feedback-message">'+esc(f.message)+'</p>'+
+ (updates.length?'<div class="feedback-replies">'+updates.map(u=>'<div><strong>'+esc(staffName(u.actor_id))+' · '+esc(feedbackStatuses[u.status])+'</strong><small class="cell-sub">'+stamp(u.created_at)+'</small><p class="feedback-message">'+esc(u.message)+'</p></div>').join('')+'</div>':'')+
+ (admin?button('Responder / atualizar','reply-feedback','secondary').replace('data-act="reply-feedback"','data-act="reply-feedback" data-id="'+f.id+'"'):'')+'</article>';
+ }).join('');
+ return heading(admin?'Central de feedback':'Minhas solicitações',admin?'Acompanhe as sugestões e problemas enviados pela equipe.':'Envie suas ideias e acompanhe as respostas do Arthur.',admin?'':button('+ Enviar feedback','new-feedback'))+
+ (feedbackError?'<div class="note warn">Não foi possível atualizar a central. Tente novamente.</div>':'')+
+ '<div class="stat-grid">'+stat('Enviados',String(rows.feedback.filter(f=>f.status==='open').length))+stat('Em análise',String(rows.feedback.filter(f=>f.status==='reviewing').length))+stat('Resolvidos',String(rows.feedback.filter(f=>f.status==='resolved').length))+'</div>'+
+ '<div class="panel"><div class="panel-body">'+selectField('Mostrar','feedback_filter',[['all','Todas as solicitações'],['open','Enviadas'],['reviewing','Em análise'],['resolved','Resolvidas']],feedbackFilter,'id="feedback-filter"')+'</div></div>'+
+ panel('Solicitações','<div class="panel-body feedback-list">'+(list||'<div class="empty">Nenhuma solicitação neste filtro.</div>')+'</div>');
+}
+function openHelp(){
+ if(role==='admin'){current='feedback';render();return;}
+ if(!['power','ws'].includes(role))return;
+ const page=current;
+ modal('Como podemos ajudar?','<div class="feedback-options"><button type="button" data-help-category="bug"><b>Encontrei um problema</b><small>Algo não está funcionando corretamente.</small></button><button type="button" data-help-category="suggestion"><b>Tenho uma sugestão</b><small>Uma ideia para melhorar o sistema.</small></button><button type="button" data-help-category="question"><b>Tenho uma dúvida</b><small>Preciso de ajuda para usar uma função.</small></button></div>','<button type="button" class="btn secondary" data-act="my-feedback">Minhas solicitações</button>');
+ $('#dialog-content [data-help-category]').forEach(el=>el.addEventListener('click',()=>openFeedbackForm(el.dataset.helpCategory,page)));
+}
+function openFeedbackForm(category,page=current){
+ if(!['power','ws'].includes(role))return;
+ modal(feedbackCategories[category]||'Enviar feedback','<div class="note">O Arthur receberá sua mensagem. A página e o horário serão registrados automaticamente. Não inclua senhas ou dados sensíveis de clientes.</div><form id="feedback-form" class="field-grid" style="margin-top:14px"><label class="field wide"><span>Conte o que aconteceu ou o que você gostaria de melhorar</span><textarea name="message" rows="5" minlength="5" maxlength="2000" required placeholder="Ex.: na tela de acertos, aconteceu..."></textarea></label><small class="cell-sub wide">Página: '+esc(titles[page]||page)+'</small></form>','<button type="button" class="btn secondary" data-modal-close>Voltar</button><button class="btn" type="submit" form="feedback-form">Enviar para Arthur</button>');
+ $('#feedback-form').addEventListener('submit',e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.currentTarget));if(d.message.trim().length<5)return toast('Descreva a solicitação com pelo menos 5 caracteres.','error');void runRpc('pbws_submit_feedback',{p_category:category,p_page:page,p_message:d.message.trim()},'Mensagem enviada ao Arthur. Acompanhe em Feedback.');});
+}
+function openReplyFeedback(f){
+ if(role!=='admin'||!f)return;
+ modal('Responder solicitação','<div class="note"><b>'+esc(staffName(f.author_id))+'</b> · '+esc(feedbackCategories[f.category])+'<p class="feedback-message">'+esc(f.message)+'</p></div><form id="reply-feedback-form" class="field-grid" style="margin-top:12px">'+selectField('Situação','status',[['open','Enviado'],['reviewing','Em análise'],['resolved','Resolvido']],f.status)+'<label class="field wide"><span>Resposta para '+esc(staffName(f.author_id))+'</span><textarea name="message" rows="5" required minlength="3" maxlength="2000"></textarea></label></form>','<button type="button" class="btn secondary" data-modal-close>Voltar</button><button class="btn" type="submit" form="reply-feedback-form">Enviar resposta</button>');
+ $('#reply-feedback-form').addEventListener('submit',e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.currentTarget));void runRpc('pbws_reply_feedback',{p_id:f.id,p_status:d.status,p_message:d.message.trim()},'Resposta enviada e situação atualizada.');});
 }
 function dashboardView() {
  const nowMonth=monthKey(new Date());
@@ -887,6 +929,9 @@ document.addEventListener('click',async e=>{
   if(act==='resolve-financial-review')openResolveFinancialReview(rows.financialReviews.find(x=>x.id===btn.dataset.id));
   if(act==='single-settlement')openSettlement(rows.settlements.find(x=>x.id===btn.dataset.id));
   if(act==='batch-settle')openBatch();
+  if(act==='help'||act==='new-feedback')openHelp();
+  if(act==='my-feedback'){closeModal();current='feedback';render();}
+  if(act==='reply-feedback')openReplyFeedback(rows.feedback.find(f=>f.id===btn.dataset.id));
   if(act==='new-vale')openVale();
   if(act==='pay-vale')openPayVale(rows.vales.find(x=>x.id===btn.dataset.id));
   if(act==='cancel-vale'){const v=rows.vales.find(x=>x.id===btn.dataset.id);if(v)openVale(v);}
@@ -900,6 +945,7 @@ document.addEventListener('click',async e=>{
  }catch(err){toast(explain(err),'error');}
 });
 document.addEventListener('change',e=>{
+ if(e.target.id==='feedback-filter'){feedbackFilter=e.target.value;render();return;}
  if(e.target.id==='settlement-month'){settlementMonth=e.target.value;selectedSettle.clear();render();return;}
  if(e.target.matches('[data-select-settle]')){
   const id=e.target.dataset.selectSettle;
