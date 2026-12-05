@@ -101,6 +101,7 @@ function creditSummaryPage(p){
  const r=p.summary,metrics=[
  ['Créditos gerados no período',r.ws_credit_generated_cents],['Créditos usados no período',r.ws_credit_used_cents],
  ['Vales registrados no período',r.ws_vales_registered_cents],['Vales descontados no período',r.ws_vales_applied_cents],
+ ['Vales quitados separadamente',r.ws_vales_direct_paid_cents],
  ['Crédito disponível hoje',r.ws_credit_balance_cents],['Vales disponíveis hoje',r.ws_vale_balance_cents],
  ['Crédito menos vales (hoje)',r.ws_credit_minus_vales_cents]
  ];
@@ -109,6 +110,7 @@ function creditSummaryPage(p){
  text('O pagamento excedente vira crédito; seu uso não é um novo recebimento.',54,808,16,muted,550);
  text('Créditos e vales são controlados separadamente. A diferença é informativa.',54,838,16,muted,550);
  text('Os saldos atuais incluem movimentações de todos os períodos.',54,868,16,muted,550);
+ text('Quitações de vale são informadas separadamente dos recebimentos de baterias.',54,898,16,muted,550);
  return c.canvas;
 }
 function tablePages(p,section,items){
