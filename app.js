@@ -32,6 +32,8 @@ let expenseBranch='ws';
 let feedbackFilter='all',feedbackError=false;
 let saleQuery='',saleMonth='all',saleState='all',settleQuery='',settleState='all',lastDataSignature='',lastRefreshAt=0,refreshDeferred=false,renderedView='',reportRequest=0;
 const pageScroll=new Map();
+const transientDrafts=new Map();let modalDraftKey=null,modalSerial=0;
+let activeLoad=null;
 let activeReceipt=null;
 let draftStore=null;
 let draftCache={sale:null,historical_sale:null};
@@ -166,6 +168,7 @@ function explain(err) {
   return m;
 }
 function modal(title, content, footer='') {
+  modalSerial++;modalDraftKey=null;
   $('#dialog-title').textContent=title;
   $('#dialog-content').innerHTML=content;
   $('#dialog-footer').innerHTML=footer || '<button class="btn secondary" type="button" data-modal-close>Fechar</button>';
@@ -174,14 +177,16 @@ function modal(title, content, footer='') {
   $('#modal-close').focus();
 }
 function closeModal() {
+  if(submitting&&$('#modal-root').hidden)return;
+  modalSerial++;
   if(!submitting && activeSaleDraft?.form?.isConnected) void persistSaleDraft();
-  $('#modal-root').hidden=true;document.body.style.overflow='';
+  $('#modal-root').hidden=true;document.body.style.overflow='';modalDraftKey=null;
 }
-$('#modal-close').addEventListener('click',closeModal);
+$('#modal-close').addEventListener('click',()=>{if(!submitting)closeModal();});
 $('#modal-root').addEventListener('click', e => {
-  if (e.target === $('#modal-root') || e.target.closest('[data-modal-close]')) closeModal();
+  if (!submitting&&(e.target === $('#modal-root') || e.target.closest('[data-modal-close]'))) closeModal();
 });
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#modal-root').hidden)closeModal();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!submitting&&!$('#modal-root').hidden)closeModal();});
 function setBusy(value) {
   submitting=value;
   $$('.dialog button, .dialog input, .dialog select, .dialog textarea').forEach(el=>el.disabled=value);
@@ -189,12 +194,16 @@ function setBusy(value) {
 async function runRpc(name, params, successMessage, afterSave=null) {
   if(submitting) return false;
   if(!navigator.onLine){toast('Sem internet. Os campos continuam abertos; conecte-se antes de salvar.','error');return false;}
+  const requestApi=api,requestUser=user?.id,draftKey=modalDraftKey;
   setBusy(true);
   try {
-    const {data,error} = await api.rpc(name,params);
+    const {data,error} = await requestApi.rpc(name,params);
     if(error) throw error;
+    if(api!==requestApi||user?.id!==requestUser)return false;
+    if(draftKey)transientDrafts.delete(draftKey);
     closeModal();
     toast(successMessage);
+    if(activeLoad)await activeLoad;
     await loadAll(true);
     if(afterSave){
       try{await afterSave(data);}
@@ -203,6 +212,15 @@ async function runRpc(name, params, successMessage, afterSave=null) {
     return true;
   } catch(err) { toast(explain(err),'error'); return false; }
   finally { setBusy(false); }
+}
+function bindTransientDraft(form,key){
+ if(!form||!user)return;
+ key=user.id+':'+key;modalDraftKey=key;
+ const old=transientDrafts.get(key),fields=[...form.elements].filter(el=>el.name&&['INPUT','SELECT','TEXTAREA'].includes(el.tagName)&&el.type!=='hidden');
+ if(old)for(const el of fields)if(Object.hasOwn(old,el.name))el.value=old[el.name];
+ const bar=document.createElement('div');bar.className='ux-draft-note wide';const label=document.createElement('span');label.textContent=old?'Rascunho recuperado nesta sessão.':'Os campos ficam guardados enquanto esta página estiver aberta.';const discard=document.createElement('button');discard.type='button';discard.className='btn tiny secondary';discard.textContent='Descartar';bar.append(label,discard);form.prepend(bar);
+ form.addEventListener('input',()=>{transientDrafts.set(key,Object.fromEntries(fields.map(el=>[el.name,el.value])));label.textContent='Rascunho guardado nesta sessão.';});
+ discard.addEventListener('click',()=>{transientDrafts.delete(key);form.reset();label.textContent='Rascunho descartado.';});
 }
 // Campos não confirmados são salvos como rascunho individual no Supabase.
 // Informações do cliente não são gravadas no armazenamento permanente do navegador.
@@ -313,7 +331,7 @@ async function boot(session) {
   const changedAccount=user?.id!==session.user.id;
   api=session.client;user=session.user;role=session.role;
   if(changedAccount){
-    lastDataSignature='';lastRefreshAt=0;refreshDeferred=false;pageScroll.clear();renderedView='';
+    lastDataSignature='';lastRefreshAt=0;refreshDeferred=false;pageScroll.clear();transientDrafts.clear();renderedView='';
     clearTimeout(draftSaveTimer);
     draftCache={sale:null,historical_sale:null};
     activeSaleDraft=null;
@@ -323,6 +341,7 @@ async function boot(session) {
   $('#role-label').textContent=roleName(role);
   $('#account-details').textContent=user.email || 'Conta autorizada';
   nav();
+  if(activeLoad)await activeLoad;
   await loadAll();
   if(changedAccount)await resumeSaleDraft();
   if(liveChannel) { await api.removeChannel(liveChannel); liveChannel=null; }
@@ -336,7 +355,7 @@ async function boot(session) {
     .on('postgres_changes',{event:'*',schema:'public',table:'ws_expenses'},syncSoon)
     .on('postgres_changes',{event:'*',schema:'public',table:'power_expenses'},syncSoon)
     .subscribe();
-  if(!timer) timer=setInterval(()=>{if(api&&document.visibilityState==='visible'&&ready&&!submitting)void loadAll(true);},20000);
+  if(!timer) timer=setInterval(()=>{if(api&&document.visibilityState==='visible'&&ready&&!submitting&&navigator.onLine)void loadAll(true);},30000);
 }
 function syncSoon(){
   clearTimeout(liveRefreshDebounce);
@@ -366,7 +385,7 @@ window.addEventListener('pbws:logout',()=>{
   clearTimeout(draftSaveTimer);
   activeSaleDraft=null;draftStore=null;draftCache={sale:null,historical_sale:null};
   api=null;user=null;role=null;ready=false;report=null;rows={batteries:[],sales:[],settlements:[],batches:[],batchItems:[],expenses:[],events:[],activity:[],expenseEvents:[],staff:[],saleRevisions:[],powerExpenses:[],powerExpenseEvents:[],financialReviews:[],financialReviewEvents:[],vales:[],valeAllocations:[],allSales:[],allSettlements:[],creditEvents:[],feedback:[],feedbackUpdates:[]};
-  feedbackFilter='all';feedbackError=false;saleQuery='';saleMonth='all';saleState='all';settleQuery='';settleState='all';lastDataSignature='';lastRefreshAt=0;refreshDeferred=false;renderedView='';pageScroll.clear();reportRequest++;
+  feedbackFilter='all';feedbackError=false;saleQuery='';saleMonth='all';saleState='all';settleQuery='';settleState='all';lastDataSignature='';lastRefreshAt=0;refreshDeferred=false;renderedView='';pageScroll.clear();transientDrafts.clear();reportRequest++;
   selectedSettle.clear();settlementMonth=monthKey(new Date());if(timer)clearInterval(timer);timer=null;
   clearTimeout(liveRefreshDebounce);
   if(liveChannel && oldApi)void oldApi.removeChannel(liveChannel);
@@ -374,7 +393,12 @@ window.addEventListener('pbws:logout',()=>{
 });
 if(window.pbwsSession)void boot(window.pbwsSession);
 window.addEventListener('focus',()=>{if(api&&ready&&!refreshing)void loadAll(true);});
-async function loadAll(silent=false) {
+function loadAll(silent=false){
+ if(activeLoad)return activeLoad;
+ const promise=loadAllInternal(silent);activeLoad=promise;
+ promise.finally(()=>{if(activeLoad===promise)activeLoad=null;});return promise;
+}
+async function loadAllInternal(silent=false) {
   if(!api||refreshing) return;
   const requestApi=api,requestUser=user?.id;
   refreshing=true;connectionState('syncing');
@@ -518,6 +542,7 @@ function openHelp(){
 function openFeedbackForm(category,page=current){
  if(!['power','ws'].includes(role))return;
  modal(feedbackCategories[category]||'Enviar feedback','<div class="note">O Arthur receberá sua mensagem. A página e o horário serão registrados automaticamente. Não inclua senhas ou dados sensíveis de clientes.</div><form id="feedback-form" class="field-grid" style="margin-top:14px"><label class="field wide"><span>Conte o que aconteceu ou o que você gostaria de melhorar</span><textarea name="message" rows="5" minlength="5" maxlength="2000" required placeholder="Ex.: na tela de acertos, aconteceu..."></textarea></label><small class="cell-sub wide">Página: '+esc(titles[page]||page)+'</small></form>','<button type="button" class="btn secondary" data-modal-close>Voltar</button><button class="btn" type="submit" form="feedback-form">Enviar para Arthur</button>');
+ bindTransientDraft($('#feedback-form'),'feedback:'+category+':'+page);
  $('#feedback-form').addEventListener('submit',e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.currentTarget));if(d.message.trim().length<5)return toast('Descreva a solicitação com pelo menos 5 caracteres.','error');void runRpc('pbws_submit_feedback',{p_category:category,p_page:page,p_message:d.message.trim()},'Mensagem enviada ao Arthur. Acompanhe em Feedback.');});
 }
 function openReplyFeedback(f){
@@ -547,6 +572,8 @@ function dashboardView() {
      '</small></div><strong>'+brl(remaining(st))+'</strong></div>';
  }).join('')||'<div class="empty">Nenhum acerto pendente.</div>';
  const name=role==='power'?'Sandro':role==='ws'?'Wanderson':'Arthur';
+ const wsExpenses=rows.expenses.filter(e=>String(e.spent_on||'').slice(0,7)===nowMonth).reduce((a,e)=>a+Number(e.amount_cents||0),0);
+ const wsProfit=monthSales.reduce((a,s)=>{const st=settleFor(s.battery_id);return a+Number(s.sale_price_cents)-Number(st?.owed_cents||0)+Number(st?.waived_cents||0)-Number(battery(s.battery_id)?.recovery_cost_cents||0);},0)-wsExpenses;
  const desc=role==='power'?'Confira vendas, corrija informações e acompanhe os repasses.':
    role==='ws'?'Registre as vendas da WS e acompanhe os acertos com a Power.':
    'Visão compartilhada da parceria.';
@@ -554,7 +581,7 @@ function dashboardView() {
    role==='ws'?button('+ Registrar uma venda','new-sale'):button('Conferir vendas','sales');
  return heading('Olá, '+name,desc,primary)+
   '<div class="stat-grid stat-grid-simple">'+
-  (role==='power'?stat('Acertos pendentes',brl(debt),true)+stat('Vales pendentes',brl(availableVales()))+stat('Crédito do Wanderson',brl(creditBalance())):stat('Vendas de hoje',String(daySales.length))+stat('Vendas neste mês',brl(revenue),true)+stat('Acertos pendentes',brl(debt)))+'</div>'+
+  (role==='power'?stat('Acertos pendentes',brl(debt),true)+stat('Vales pendentes',brl(availableVales()))+stat('Crédito do Wanderson',brl(creditBalance())):stat('Vendas de hoje',String(daySales.length))+stat('Vendas neste mês',brl(revenue),true)+stat('Acertos pendentes',brl(debt))+(role==='ws'||role==='admin'?stat('Lucro estimado do mês',brl(wsProfit))+stat('Despesas WS do mês',brl(wsExpenses)):''))+'</div>'+
   '<div class="home-shortcuts">'+
   '<div><strong>O que você precisa fazer?</strong><span>Atalhos para as tarefas do dia.</span></div>'+
   '<div class="btn-row">'+
@@ -893,6 +920,38 @@ function activityChanges(x){
   const show=v=>v==null||v===''?'Não informado':format?format(v):String(v);
   return [label+': '+show(a)+' → '+show(b)];
  });
+}
+async function openSaleTimeline(id){
+ const sale=rows.allSales.find(x=>x.id===id);if(!sale)return toast('Venda não encontrada.','error');
+ const b=battery(sale.battery_id),st=rows.allSettlements.find(x=>x.sale_id===id);
+ const info='<div class="note"><b>'+esc(batteryDisplay(b))+'</b><p>Cliente: '+esc(sale.customer_name)+' · Venda: '+brl(sale.sale_price_cents)+'</p><p>Data da venda: '+stamp(sale.sold_at)+'</p>'+(st?'<p>Repasse: '+brl(st.owed_cents)+' · Pendente: '+brl(remaining(st))+'</p>':'')+'</div>';
+ modal('Detalhes e histórico da venda',info+'<div id="sale-timeline-content" class="loading"><span class="loader"></span> Consultando histórico...</div>');
+ const serial=modalSerial,requestApi=api,requestUser=user?.id;
+ try{
+  const results=await Promise.all([
+   requestApi.from('used_sale_revisions').select('*').eq('sale_id',id).order('occurred_at',{ascending:true}),
+   st?requestApi.from('used_settlement_events').select('*').eq('settlement_id',st.id).order('occurred_at',{ascending:true}):Promise.resolve({data:[]}),
+   st?requestApi.from('ws_vale_allocations').select('*').eq('settlement_id',st.id):Promise.resolve({data:[]}),
+   st?requestApi.from('ws_credit_events').select('*').eq('settlement_id',st.id):Promise.resolve({data:[]})
+  ]);
+  if(serial!==modalSerial||api!==requestApi||user?.id!==requestUser)return;
+  if(results.some(r=>r.error))throw results.find(r=>r.error).error;
+  const [revisions,events,allocations,credits]=results.map(r=>r.data||[]);
+  const original=revisions[0]?.before_data?.sale||sale;
+  const timeline=[{at:sale.recorded_at||sale.sold_at,who:sale.recorded_by||sale.sold_by,title:'Venda registrada',detail:['Cliente: '+original.customer_name,'Valor: '+brl(original.sale_price_cents)]}];
+  for(const x of revisions)timeline.push({at:x.occurred_at,who:x.actor_id,title:x.action==='cancelled'?'Venda cancelada':'Venda editada',detail:[...activityChanges(x),'Motivo: '+(x.reason||'Não informado')]});
+  for(const e of events.filter(e=>e.action!=='created')){
+   const due=Number(e.new_owed_cents)-Number(e.new_paid_cents)-Number(e.new_waived_cents),delta=Number(e.new_paid_cents)-Number(e.old_paid_cents);
+   const matches=x=>e.batch_id?x.batch_id===e.batch_id:!x.batch_id&&new Date(x.applied_at||x.occurred_at).getTime()===new Date(e.occurred_at).getTime();
+   const v=allocations.filter(matches).reduce((a,x)=>a+Number(x.amount_cents),0),c=credits.filter(matches).reduce((a,x)=>({used:a.used+Number(x.used_cents),generated:a.generated+Number(x.generated_cents)}),{used:0,generated:0});
+   const payment=['payment','historical_payment'].includes(e.action);
+   const title=payment?(due===0?'Acerto confirmado':'Pagamento parcial'):{payment_correction:'Pagamento corrigido',amount_adjustment:'Valor do acerto editado',waiver:'Saldo dispensado',reopen:'Acerto reaberto'}[e.action]||'Acerto atualizado';
+   const detail=payment?['Dinheiro recebido: '+brl(delta-v-c.used+c.generated),'Vale descontado: '+brl(v),'Crédito usado: '+brl(c.used),'Crédito gerado: '+brl(c.generated)]:[e.action==='amount_adjustment'?'Repasse: '+brl(e.old_owed_cents)+' → '+brl(e.new_owed_cents):e.action==='payment_correction'?'Ajuste do pagamento: '+brl(delta):'Valor dispensado: '+brl(e.old_waived_cents)+' → '+brl(e.new_waived_cents),e.reason||''];
+   detail.push('Saldo restante: '+brl(due));timeline.push({at:e.occurred_at,who:e.actor_id,title,detail});
+  }
+  const slot=$('#sale-timeline-content');if(!slot)return;
+  slot.className='sale-timeline';slot.innerHTML=timeline.sort((a,b)=>new Date(a.at)-new Date(b.at)).map(x=>'<article><strong>'+esc(x.title)+' por '+esc(staffName(x.who))+'</strong><small>'+stamp(x.at)+'</small>'+x.detail.filter(Boolean).map(d=>'<p>'+esc(d)+'</p>').join('')+'</article>').join('');
+ }catch(err){if(serial===modalSerial){const slot=$('#sale-timeline-content');if(slot){slot.className='note error';slot.textContent=explain(err);}}}
 }
 function activityView(){
  const who=id=>staffName(id);
@@ -1431,6 +1490,7 @@ function openExpense(x=null,historical=false){
  modal(creating?(historical?'Lançar gasto antigo':'Registrar despesa'):'Corrigir despesa',
  body,'<button type="button" class="btn secondary" data-modal-close>Voltar</button>'+
  '<button type="submit" class="btn" form="expense-form">Salvar</button>');
+ if(creating)bindTransientDraft($('#expense-form'),'expense:'+expenseBranch+':'+historical);
  $('#expense-form').addEventListener('submit',e=>{
   e.preventDefault();
   try{
