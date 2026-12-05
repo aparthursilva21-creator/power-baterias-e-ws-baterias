@@ -4,7 +4,7 @@
 const el=id=>document.getElementById(id);
 const clean=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const PUSH_KEY_URL='https://drnhyzinnttrnqrbdpei.supabase.co/functions/v1/pbws-push?action=key';
-const VALID_VIEWS=new Set(['dashboard','sales','settlements','reports']);
+const VALID_VIEWS=new Set(['dashboard','sales','settlements','reports','feedback']);
 let client=null,activeUser=null,items=[],channel=null,poll=null,busy=false;
 let panelVisible=false,booting=false;
 const time=s=>new Intl.DateTimeFormat('pt-BR',{
@@ -31,7 +31,7 @@ function badge(){
  }
 }
 function entry(n){
- const ico={sale:'↗',settlement:'✓',settlement_update:'⇄',reminder:'◷'}[n.kind]||'●';
+ const ico={sale:'↗',settlement:'✓',settlement_update:'⇄',reminder:'◷',feedback:'?'}[n.kind]||'●';
  return '<button type="button" class="notif-entry'+(!n.read_at?' unread':'')+'" data-open-notif="'+clean(n.id)+'" data-target="'+clean(n.target)+'">'+
   '<span class="notif-entry-icon" aria-hidden="true">'+ico+'</span>'+
   '<span class="notif-entry-text"><strong>'+clean(n.title)+'</strong><span>'+clean(n.body)+'</span>'+
