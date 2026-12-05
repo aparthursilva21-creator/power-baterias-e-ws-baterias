@@ -7,7 +7,7 @@ function allowedUrl(value){
     const url=new URL(value||'./',SCOPE);
     if(url.origin!==SCOPE.origin || !url.pathname.startsWith(SCOPE.pathname))return SCOPE.href;
     const view=url.searchParams.get('view');
-    if(!['dashboard','sales','settlements','reports'].includes(view||''))return SCOPE.href;
+    if(!['dashboard','sales','settlements','reports','feedback'].includes(view||''))return SCOPE.href;
     return url.href;
   }catch{return SCOPE.href;}
 }
