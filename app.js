@@ -697,7 +697,8 @@ function settlementSaleMonth(st){
 }
 function settlementsForMonth(){return rows.settlements.filter(st=>settlementSaleMonth(st)===settlementMonth);}
 function valePanel(){
- const relevant=rows.vales.filter(v=>valeBalance(v)>0||valeIssuedOn(v).slice(0,7)===settlementMonth||(v.direct_paid_on||'').slice(0,7)===settlementMonth||rows.valeAllocations.some(a=>a.vale_id===v.id&&monthKey(a.applied_at)===settlementMonth));
+ const relevant=rows.vales.filter(v=>valeIssuedOn(v).slice(0,7)===settlementMonth);
+ const otherBalance=rows.vales.filter(v=>valeBalance(v)>0&&valeIssuedOn(v).slice(0,7)!==settlementMonth).reduce((a,v)=>a+valeBalance(v),0);
  const html=relevant.map(v=>{
  const used=appliedVale(v.id,'vale_id'),direct=Number(v.direct_paid_cents||0),left=valeBalance(v);
  const status=v.cancelled_at?'Cancelado':left===0?'Quitado':used?'Parcial':'Pendente';
@@ -705,8 +706,8 @@ function valePanel(){
  (direct?'<small>Quitado separadamente: '+brl(direct)+' em '+dateBR(v.direct_paid_on)+' · '+esc(staffName(v.direct_paid_by))+' · '+esc(v.direct_paid_note)+'</small>':'')+
  '</div><div class="text-right"><strong>'+brl(left)+'</strong><small>'+statusBadge(status,v.cancelled_at?'gray':left?'yellow':'green')+'</small>'+
  (canPay()&&!v.cancelled_at&&!used&&!direct?'<button type="button" class="btn tiny danger" data-act="cancel-vale" data-id="'+v.id+'">Cancelar</button>':'')+'</div></div>';
- }).join('')||'<div class="empty">Nenhum vale deste mês ou pendente.</div>';
- return panel('Vales do Wanderson','<div class="panel-body lined-list"><div class="note"><b>Saldo pendente geral: '+brl(availableVales())+'</b><p>Mostrando vales pendentes de todos os meses e os registros do mês selecionado. Vales quitados não entram no próximo desconto.</p></div>'+html+'</div>',canPay()?button('+ Registrar vale','new-vale'):'');
+ }).join('')||'<div class="empty">Nenhum vale registrado neste mês.</div>';
+ return panel('Vales do Wanderson','<div class="panel-body lined-list"><div class="note"><b>Saldo pendente geral: '+brl(availableVales())+'</b><p>Somente os vales registrados no mês selecionado. '+(otherBalance?'Em outros meses há '+brl(otherBalance)+' em vales pendentes.':'Nenhum vale pendente de outros meses.')+'</p></div>'+html+'</div>',canPay()?button('+ Registrar vale','new-vale'):'');
 }
 function openVale(v=null){
  if(!canPay())return toast('Apenas Sandro ou administrador podem gerenciar vales.','error');
@@ -805,7 +806,7 @@ function settlementView() {
  return heading('Acertos por mês','Escolha o mês das vendas para acertar as baterias sem misturar períodos.',canPay()?'<div class="btn-row">'+button('✓ Acertar selecionadas','batch-settle')+(pending.length?button('🔔 Cobrar WS','remind-ws','secondary'):'')+'</div>':'')+
  '<div class="panel"><div class="panel-body">'+selectField('Mês das vendas','settlement_month',monthKeys.map(k=>[k,monthLabel(k)]),settlementMonth,'id="settlement-month"')+'<div class="note" style="margin-top:10px">'+(otherPending.length?'Outros meses: '+otherPending.length+' bateria(s) pendente(s), somando '+brl(otherPending.reduce((a,x)=>a+remaining(x),0))+'. Escolha o mês correspondente para acertar.':'Nenhuma pendência em outros meses.')+'</div></div></div>'+
  '<div class="stat-grid">'+stat('Pendente das vendas do mês',brl(total),true)+stat('Baterias pendentes',String(pending.length))+stat('Recebido dessas vendas (acumulado)',brl(monthRows.reduce((a,s)=>a+cashReceived(s),0)))+stat('Acertos encerrados',String(monthRows.filter(s=>remaining(s)===0).length))+'</div>'+
- '<div class="panel"><div class="panel-body"><div class="list-entry"><div><strong>Crédito do Wanderson: '+brl(creditBalance())+'</strong><small>Use no acerto ou guarde para depois.</small></div>'+button('Ver créditos','credits','secondary')+'</div></div></div>'+valePanel()+reviewsPanel+
+ '<div class="panel"><div class="panel-body"><div class="list-entry"><div><strong>Crédito do Wanderson: '+brl(creditBalance())+'</strong><small>Consulte o saldo ou registre uma baixa.</small></div><div class="btn-row">'+(canPay()&&creditBalance()>0?button('Dar baixa','debit-credit'):'')+button('Ver créditos','credits','secondary')+'</div>'+'</div></div></div>'+valePanel()+reviewsPanel+
  searchToolbar('settlements')+
  (canPay()?'<div class="selection-toolbar"><span id="settlement-selection">'+esc(selectionLabel())+'</span><div class="btn-row">'+button('Selecionar pendentes visíveis','select-pending-visible','secondary tiny')+button('Limpar seleção','clear-selection','secondary tiny')+button('Acertar selecionadas','batch-settle','tiny')+'</div></div>':'')+
  '<div class="settlement-layout" id="settlements-results">'+panel('Vendas de '+monthLabel(settlementMonth),tbl(['','Bateria','Venda em','Cliente','Repasse','Recebido / vale','Falta','Situação',''],rowsHtml)+'<div id="settlements-empty" class="empty" hidden>Nenhuma bateria corresponde aos filtros.</div>')+'</div>'+
@@ -900,7 +901,7 @@ function reportSummary(r,period=reportWindow()){
  line('Pagamentos recebidos pela Power no período',brl(r.power_received_in_month_cents))+
  line('Vales descontados no período',brl(r.ws_vales_applied_cents))+
  line('Vales registrados no período',brl(r.ws_vales_registered_cents))+
- line('Vales quitados separadamente no período',brl(r.ws_vales_direct_paid_cents))+
+ line('Quitações antigas de vales no período',brl(r.ws_vales_direct_paid_cents))+
  line('Créditos gerados no período',brl(r.ws_credit_generated_cents))+
  line('Créditos utilizados em baterias no período',brl(r.ws_credit_used_cents))+
  line('Baixas independentes de crédito no período',brl(r.ws_credit_debited_cents))+
@@ -1069,7 +1070,7 @@ document.addEventListener('click',async e=>{
   if(act==='new-sale')openSale();
   if(act==='monthly-close'){reportMode='month';reportMonth=monthKey(new Date());report=null;reportSelection=null;goView('reports',true);}
   if(act==='sale-timeline')await openSaleTimeline(btn.dataset.id);
-  if(act==='clear-sales'){saleQuery='';saleMonth='all';saleState='all';render();}
+  if(act==='clear-sales'){saleQuery='';saleMonth=monthKey(new Date());saleState='all';render();}
   if(act==='clear-settlements'){settleQuery='';settleState='all';render();}
   if(act==='select-pending-visible'){for(const tr of $$('#settlements-results tr[data-search]'))if(!tr.hidden){const c=tr.querySelector('[data-select-settle]');if(c){c.checked=true;selectedSettle.add(c.dataset.selectSettle);}}updateSelection();}
   if(act==='clear-selection'){selectedSettle.clear();$$('[data-select-settle]').forEach(c=>c.checked=false);updateSelection();}
