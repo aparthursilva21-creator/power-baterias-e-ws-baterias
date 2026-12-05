@@ -253,3 +253,24 @@ input[type=checkbox]{accent-color:#386a50}
  .financial-ack{font-size:14px}
  #edit-sale-form .field{font-size:14px}
 }
+
+/* Ajuda e feedback: acesso discreto, acima da navegação móvel. */
+#pbws-help-fab{position:fixed;right:20px;bottom:24px;z-index:40;width:52px;height:52px;border:1px solid #fff;border-radius:50%;background:#326449;color:#fff;font:800 27px/1 system-ui,sans-serif;box-shadow:0 4px 16px #203b2b36;cursor:pointer;display:grid;place-items:center;transition:transform .15s,background .15s}
+#pbws-help-fab[hidden]{display:none}
+#pbws-help-fab:active{transform:scale(.96)}
+#pbws-help-fab:focus-visible{outline:3px solid #91b9a1;outline-offset:3px}
+#pbws-help-count{position:absolute;top:-5px;right:-5px;min-width:21px;height:21px;border-radius:12px;background:#b33e39;color:#fff;font-size:11px;display:grid;place-items:center;border:2px solid white;padding:0 4px}
+#pbws-help-count[hidden]{display:none}
+.feedback-options{display:grid;gap:10px}
+.feedback-options button{display:grid;gap:5px;text-align:left;border:1px solid #d9e5db;background:#f8faf8;border-radius:12px;padding:15px;color:#274b37;cursor:pointer;font:inherit}
+.feedback-options button small{color:#596c60;font-size:13px}
+.feedback-options button:focus-visible{outline:2px solid #326449}
+.feedback-list{display:grid;gap:12px}
+.feedback-item{padding:15px;border:1px solid #dce5dd;border-radius:12px;background:#fff;min-width:0}
+.feedback-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:7px}
+.feedback-message{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;margin:10px 0}
+.feedback-replies{border-left:3px solid #a7c3ad;padding-left:12px;margin:14px 0}
+.feedback-replies>div+div{border-top:1px solid #e6ece7;padding-top:12px}
+.feedback-item .btn{min-height:44px}
+@media(max-width:850px){#pbws-help-fab{right:15px;bottom:calc(85px + env(safe-area-inset-bottom,0px));width:48px;height:48px}}
+@media print{#pbws-help-fab{display:none!important}}
