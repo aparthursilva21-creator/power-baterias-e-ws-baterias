@@ -1,6 +1,6 @@
 import {receiptHTML,downloadReceipt,shareReceipt,soldBatteryName} from './ws-receipt.js?v=3';
 import {SaleDraftStore,SALE_DRAFT_MINUTES} from './sale-drafts.js?v=1';
-import {downloadPeriodPDF} from './report-pdf.js?v=5';
+import {downloadPeriodPDF} from './report-pdf.js?v=6';
 
 /* Power Baterias × WS Baterias
    Operação remota: Supabase Auth + RLS + funções SQL transacionais.
@@ -62,6 +62,8 @@ function brazilInputDateTime(value){
 }
 let reportMonth = monthKey(new Date());
 let settlementMonth=monthKey(new Date());
+let creditMonth=monthKey(new Date());
+saleMonth=monthKey(new Date());
 let reportDay = dayKey(new Date());
 let reportYear = dayKey(new Date()).slice(0,4);
 let reportMode = 'month';
@@ -384,7 +386,7 @@ window.addEventListener('pbws:logout',()=>{
   clearTimeout(draftSaveTimer);
   activeSaleDraft=null;draftStore=null;draftCache={sale:null,historical_sale:null};
   api=null;user=null;role=null;ready=false;report=null;rows={batteries:[],sales:[],settlements:[],batches:[],batchItems:[],expenses:[],events:[],activity:[],expenseEvents:[],staff:[],saleRevisions:[],powerExpenses:[],powerExpenseEvents:[],financialReviews:[],financialReviewEvents:[],vales:[],valeAllocations:[],allSales:[],allSettlements:[],creditEvents:[],feedback:[],feedbackUpdates:[]};
-  feedbackFilter='all';feedbackError=false;saleQuery='';saleMonth='all';saleState='all';settleQuery='';settleState='all';lastDataSignature='';lastRefreshAt=0;refreshDeferred=false;renderedView='';pageScroll.clear();transientDrafts.clear();reportRequest++;
+  feedbackFilter='all';feedbackError=false;saleQuery='';saleMonth=monthKey(new Date());creditMonth=monthKey(new Date());saleState='all';settleQuery='';settleState='all';lastDataSignature='';lastRefreshAt=0;refreshDeferred=false;renderedView='';pageScroll.clear();transientDrafts.clear();reportRequest++;
   selectedSettle.clear();settlementMonth=monthKey(new Date());if(timer)clearInterval(timer);timer=null;
   clearTimeout(liveRefreshDebounce);
   if(liveChannel && oldApi)void oldApi.removeChannel(liveChannel);
@@ -702,7 +704,6 @@ function valePanel(){
  return '<div class="list-entry"><div style="min-width:0"><strong>'+esc(v.description)+'</strong><small>Vale em '+dateBR(valeIssuedOn(v))+' · Registrado por '+esc(staffName(v.created_by))+'</small><small>Original: '+brl(v.amount_cents)+' · Descontado em acertos: '+brl(used)+(v.cancelled_at?' · '+esc(v.cancellation_reason):'')+'</small>'+
  (direct?'<small>Quitado separadamente: '+brl(direct)+' em '+dateBR(v.direct_paid_on)+' · '+esc(staffName(v.direct_paid_by))+' · '+esc(v.direct_paid_note)+'</small>':'')+
  '</div><div class="text-right"><strong>'+brl(left)+'</strong><small>'+statusBadge(status,v.cancelled_at?'gray':left?'yellow':'green')+'</small>'+
- (canPay()&&left>0?'<button type="button" class="btn tiny" data-act="pay-vale" data-id="'+v.id+'">Quitar vale</button>':'')+
  (canPay()&&!v.cancelled_at&&!used&&!direct?'<button type="button" class="btn tiny danger" data-act="cancel-vale" data-id="'+v.id+'">Cancelar</button>':'')+'</div></div>';
  }).join('')||'<div class="empty">Nenhum vale deste mês ou pendente.</div>';
  return panel('Vales do Wanderson','<div class="panel-body lined-list"><div class="note"><b>Saldo pendente geral: '+brl(availableVales())+'</b><p>Mostrando vales pendentes de todos os meses e os registros do mês selecionado. Vales quitados não entram no próximo desconto.</p></div>'+html+'</div>',canPay()?button('+ Registrar vale','new-vale'):'');
@@ -712,41 +713,52 @@ function openVale(v=null){
  const cancelling=!!v,today=dayKey(new Date());
  const body='<form id="vale-form" class="field-grid">'+(cancelling?'<div class="note wide">Cancelar vale de '+brl(v.amount_cents)+': '+esc(v.description)+'</div>':
  field('Valor do vale (R$)','amount','number','','min="0.01" max="1000000" step="0.01" required')+
- field('Data em que pegou o vale','issued','date',today,'required min="2000-01-01" max="'+today+'"')+
- selectField('Situação do vale','status',[['pending','Pendente'],['paid','Já quitado']],'pending','id="vale-status"')+
- '<div id="vale-paid-fields" class="wide" hidden>'+field('Data da quitação','paid_on','date',today,'max="'+today+'"')+
- '<label class="field"><span>Como foi quitado? (PIX, dinheiro ou acerto já registrado)</span><textarea name="paid_note" maxlength="300" placeholder="Ex.: pago por PIX"></textarea></label><div class="note">A quitação é registrada separadamente. Não haverá desconto em um novo acerto nem lançamento duplicado nas vendas.</div></div>')+
+ field('Data em que pegou o vale','issued','date',today,'required min="2000-01-01" max="'+today+'"'))+
  '<label class="field wide"><span>'+(cancelling?'Motivo do cancelamento':'Descrição do vale')+'</span><textarea name="description" required minlength="'+(cancelling?5:3)+'" maxlength="300" placeholder="Ex.: vale combinado com Wanderson"></textarea></label></form>';
  modal(cancelling?'Cancelar vale':'Registrar vale',body,'<button type="button" class="btn secondary" data-modal-close>Voltar</button><button class="btn" form="vale-form" type="submit">'+(cancelling?'Confirmar cancelamento':'Salvar vale')+'</button>');
- if(!cancelling)$('#vale-status').addEventListener('change',e=>{$('#vale-paid-fields').hidden=e.target.value!=='paid';});
  $('#vale-form').addEventListener('submit',e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.currentTarget));
  try{if(cancelling)void runRpc('cancel_ws_vale',{p_vale_id:v.id,p_reason:d.description.trim()},'Vale cancelado e preservado no histórico.');
- else{
- const paid=d.status==='paid';
- if(paid&&(!d.paid_on||d.paid_on<d.issued||d.paid_note.trim().length<3))return toast('Informe a data e como o vale foi quitado.','error');
- void runRpc('record_ws_vale_dated',{p_amount_cents:cents(d.amount),p_description:d.description.trim(),p_issued_on:d.issued,p_paid_on:paid?d.paid_on:null,p_paid_note:paid?d.paid_note.trim():null},paid?'Vale quitado registrado. Nenhum saldo pendente.':'Vale registrado. Disponível para desconto nos acertos.');
- }
+ else void runRpc('record_ws_vale_dated',{p_amount_cents:cents(d.amount),p_description:d.description.trim(),p_issued_on:d.issued,p_paid_on:null,p_paid_note:null},'Vale registrado. Disponível para desconto nos acertos.');
  }catch(err){toast(explain(err),'error');}});
 }
-function openPayVale(v){
- if(!canPay()||!v||valeBalance(v)<=0)return toast('Este vale não possui saldo pendente.','error');
- const today=dayKey(new Date());
- const body='<div class="note"><b>Saldo a quitar: '+brl(valeBalance(v))+'</b><p>Registre somente uma quitação que realmente aconteceu. O vale não será mais descontado em outro acerto.</p></div>'+
- '<form id="pay-vale-form" class="field-grid" style="margin-top:12px">'+field('Data em que foi quitado','paid_on','date',today,'required min="'+valeIssuedOn(v)+'" max="'+today+'"')+
- '<label class="field wide"><span>Como foi quitado?</span><textarea name="note" required minlength="3" maxlength="300" placeholder="Ex.: pago por PIX ou acerto já registrado"></textarea></label></form>';
- modal('Quitar vale',body,'<button type="button" class="btn secondary" data-modal-close>Voltar</button><button type="submit" class="btn" form="pay-vale-form">Confirmar quitação</button>');
- $('#pay-vale-form').addEventListener('submit',e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.currentTarget));void runRpc('mark_ws_vale_paid',{p_vale_id:v.id,p_paid_on:d.paid_on,p_note:d.note.trim()},'Vale quitado e registrado no histórico.');});
+function creditMonthData(month){
+ const signed=c=>Number(c.generated_cents)-Number(c.used_cents);
+ const before=rows.creditEvents.filter(c=>monthKey(c.occurred_at)<month).reduce((a,c)=>a+signed(c),0);
+ const items=rows.creditEvents.filter(c=>monthKey(c.occurred_at)===month);
+ const generated=items.reduce((a,c)=>a+Number(c.generated_cents),0);
+ const debited=items.filter(c=>!c.settlement_id).reduce((a,c)=>a+Number(c.used_cents),0);
+ const used=items.filter(c=>c.settlement_id).reduce((a,c)=>a+Number(c.used_cents),0);
+ return {before,items,generated,debited,used,closing:before+generated-debited-used};
 }
 function creditView(){
- const totals=creditTotals(),balance=creditBalance(),vales=availableVales();
- const items=rows.creditEvents.map(c=>{
-  const st=rows.allSettlements.find(s=>s.id===c.settlement_id),sale=rows.allSales.find(s=>s.id===st?.sale_id),generated=Number(c.generated_cents)>0;
-  return '<div class="list-entry"><div style="min-width:0"><strong>'+esc((generated?'Crédito gerado por ':'Crédito utilizado por ')+staffName(c.actor_id))+'</strong><small>'+esc(batteryDisplay(battery(st?.battery_id)))+' · '+esc(sale?.customer_name||'Cliente não informado')+'</small><small>'+stamp(c.occurred_at)+(sale?.cancelled_at?' · Venda cancelada: conferir acerto':'')+'</small></div><div class="text-right"><strong>'+(generated?'+':'−')+brl(generated?c.generated_cents:c.used_cents)+'</strong><small>'+esc(generated?'Pagamento excedente':'Desconto no acerto')+'</small></div></div>';
+ const balance=creditBalance(),vales=availableVales(),m=creditMonthData(creditMonth);
+ const months=[...new Set([creditMonth,monthKey(new Date()),...rows.creditEvents.map(c=>monthKey(c.occurred_at))])].sort().reverse();
+ const items=m.items.map(c=>{
+  const manual=!c.settlement_id,st=rows.allSettlements.find(s=>s.id===c.settlement_id),sale=rows.allSales.find(s=>s.id===st?.sale_id),generated=Number(c.generated_cents)>0;
+  return '<div class="credit-movement"><span class="credit-movement-icon '+(generated?'positive':'negative')+'">'+(generated?'↗':'↘')+'</span><div style="min-width:0;flex:1"><strong>'+esc((manual?'Baixa de crédito por ':generated?'Crédito gerado por ':'Crédito utilizado por ')+staffName(c.actor_id))+'</strong><small>'+esc(manual?c.debit_note:batteryDisplay(battery(st?.battery_id))+' · '+(sale?.customer_name||'Cliente não informado'))+'</small><small>'+stamp(c.occurred_at)+(sale?.cancelled_at?' · Venda cancelada: conferir acerto':'')+'</small></div><div class="text-right"><strong class="'+(generated?'money-positive':'')+'">'+(generated?'+':'−')+brl(generated?c.generated_cents:c.used_cents)+'</strong><small>'+esc(manual?'Baixa independente':generated?'Pagamento excedente':'Desconto no acerto')+'</small></div></div>';
  }).join('');
- return heading('Créditos do Wanderson','Dinheiro pago a mais fica guardado para um próximo acerto.',button('Ir para acertos','settlements','secondary'))+
- '<div class="stat-grid">'+stat('Crédito disponível',brl(balance),true)+stat('Crédito gerado · total',brl(totals.generated))+stat('Crédito usado · total',brl(totals.used))+stat('Vales ainda disponíveis',brl(vales))+stat('Crédito menos vales',brl(balance-vales))+'</div>'+
- '<div class="note">O crédito é usado somente quando Sandro informa um desconto no acerto. Vales e créditos permanecem separados; a diferença exibida é um indicador, não uma baixa automática.</div>'+
- panel('Movimentações de crédito','<div class="panel-body lined-list">'+(items||'<div class="empty">Nenhum crédito movimentado.</div>')+'</div>');
+ return heading('Créditos do Wanderson','Acompanhe as entradas e baixas por mês.')+
+ '<div class="credit-hero"><div><span class="eyebrow">Saldo disponível hoje · todos os meses</span><strong>'+brl(balance)+'</strong><small>Inclui o saldo que sobrou de meses anteriores.</small></div><div class="btn-row">'+(canPay()&&balance>0?button('− Dar baixa no crédito','debit-credit'):'')+button('Ir para acertos','settlements','secondary')+'</div></div>'+
+ '<div class="panel"><div class="panel-body">'+selectField('Mês das movimentações','credit_month',months.map(k=>[k,monthLabel(k)]),creditMonth,'id="credit-month"')+'</div></div>'+
+ '<div class="stat-grid">'+stat('Saldo vindo de meses anteriores',brl(m.before))+stat('Créditos gerados no mês',brl(m.generated))+stat('Baixas no mês',brl(m.debited))+stat('Usado em baterias no mês',brl(m.used))+stat('Saldo ao fim do mês (até hoje)',brl(m.closing),true)+'</div>'+
+ panel('Movimentações · '+monthLabel(creditMonth),'<div class="panel-body credit-movements">'+(items||'<div class="empty">Nenhuma movimentação neste mês.</div>')+'</div>')+
+ '<div class="note">Vales pendentes (geral): <b>'+brl(vales)+'</b> · Crédito menos vales: <b>'+brl(balance-vales)+'</b>. A baixa de crédito não exige outra bateria e não cria uma nova venda.</div>';
+}
+function openDebitCredit(){
+ if(!canPay())return toast('Somente Sandro ou administrador podem dar baixa no crédito.','error');
+ const balance=creditBalance();if(balance<=0)return toast('Não há crédito disponível para dar baixa.','error');
+ const requestId=crypto.randomUUID();
+ const body='<div class="note"><b>Crédito disponível: '+brl(balance)+'</b><p>Informe quanto foi acertado com Wanderson. Você pode dar baixa em uma parte ou no saldo inteiro.</p></div>'+
+ '<form id="debit-credit-form" class="field-grid" style="margin-top:14px">'+
+ field('Valor a debitar (R$)','amount','number','','min="0.01" max="'+fromCents(balance)+'" step="0.01" required')+
+ '<div class="field"><span>Atalho</span><button type="button" class="btn secondary" id="debit-all">Dar baixa no saldo total</button></div>'+
+ '<label class="field wide"><span>Motivo / como foi acertado</span><textarea name="note" required minlength="3" maxlength="300" placeholder="Ex.: valor devolvido ao Wanderson por PIX"></textarea></label>'+
+ '<div class="note wide" id="debit-credit-preview"></div></form>';
+ modal('Dar baixa no crédito',body,'<button type="button" class="btn secondary" data-modal-close>Voltar</button><button type="submit" class="btn" form="debit-credit-form">Confirmar baixa</button>');
+ const form=$('#debit-credit-form');
+ function preview(){const n=Math.round(Number(form.elements.amount.value)*100);$('#debit-credit-preview').innerHTML=line('Crédito atual',brl(balance))+line('Valor a debitar',brl(Math.max(0,n||0)))+line('Crédito restante',brl(Math.max(0,balance-(n||0))));}
+ form.elements.amount.addEventListener('input',preview);$('#debit-all').addEventListener('click',()=>{form.elements.amount.value=fromCents(balance);preview();});preview();
+ form.addEventListener('submit',e=>{e.preventDefault();try{const d=Object.fromEntries(new FormData(form)),amount=cents(d.amount);if(amount<=0||amount>creditBalance())return toast('Informe um valor dentro do crédito disponível.','error');if(d.note.trim().length<3)return toast('Informe o motivo da baixa.','error');if(!confirm('Confirmar baixa de '+brl(amount)+'? Saldo restante: '+brl(creditBalance()-amount)))return;void runRpc('debit_ws_credit',{p_amount_cents:amount,p_note:d.note.trim(),p_request_id:requestId},'Baixa de crédito registrada. Saldo atualizado.',()=>{creditMonth=monthKey(new Date());render();});}catch(err){toast(explain(err),'error');}});
 }
 function selectionLabel(){const items=settlementsForMonth().filter(s=>selectedSettle.has(s.id)&&remaining(s)>0);return items.length+' selecionada(s) · '+brl(items.reduce((a,s)=>a+remaining(s),0));}
 function updateSelection(){const el=$('#settlement-selection');if(el)el.textContent=selectionLabel();}
@@ -890,7 +902,8 @@ function reportSummary(r,period=reportWindow()){
  line('Vales registrados no período',brl(r.ws_vales_registered_cents))+
  line('Vales quitados separadamente no período',brl(r.ws_vales_direct_paid_cents))+
  line('Créditos gerados no período',brl(r.ws_credit_generated_cents))+
- line('Créditos utilizados no período',brl(r.ws_credit_used_cents))+
+ line('Créditos utilizados em baterias no período',brl(r.ws_credit_used_cents))+
+ line('Baixas independentes de crédito no período',brl(r.ws_credit_debited_cents))+
  line('Crédito disponível hoje',brl(r.ws_credit_balance_cents))+
  line('Vales disponíveis hoje',brl(r.ws_vale_balance_cents))+
  line('Crédito menos vales · saldo atual',brl(r.ws_credit_minus_vales_cents))+
@@ -1000,7 +1013,7 @@ function activityView(){
    detail.push('Saldo pendente: '+brl(saldo));if(x.reason&&!['payment','historical_payment'].includes(x.action))detail.push('Motivo: '+hideInternalBatteryCodes(x.reason));
    return {at:x.occurred_at,who:x.actor_id,category:'Acerto',description:(labels[x.action]||'Acerto atualizado por ')+actor,detail};
  }),
- ...rows.creditEvents.map(c=>({at:c.occurred_at,who:c.actor_id,category:'Crédito',description:(Number(c.generated_cents)>0?'Crédito gerado por ':'Crédito utilizado por ')+who(c.actor_id),detail:[subject(rows.allSettlements.find(s=>s.id===c.settlement_id)),brl(Number(c.generated_cents)||Number(c.used_cents))]})),
+ ...rows.creditEvents.map(c=>({at:c.occurred_at,who:c.actor_id,category:'Crédito',description:(!c.settlement_id?'Baixa de crédito registrada por ':Number(c.generated_cents)>0?'Crédito gerado por ':'Crédito utilizado por ')+who(c.actor_id),detail:[c.settlement_id?subject(rows.allSettlements.find(s=>s.id===c.settlement_id)):c.debit_note,brl(Number(c.generated_cents)||Number(c.used_cents))]})),
  ...rows.vales.flatMap(v=>[{at:v.created_at,who:v.created_by,category:'Vale',description:'Vale registrado por '+who(v.created_by),detail:['Wanderson: '+brl(v.amount_cents),'Data do vale: '+dateBR(valeIssuedOn(v)),v.description]},...(v.direct_paid_recorded_at?[{at:v.direct_paid_recorded_at,who:v.direct_paid_by,category:'Vale',description:'Vale quitado por '+who(v.direct_paid_by),detail:[brl(v.direct_paid_cents),'Quitado em '+dateBR(v.direct_paid_on),v.direct_paid_note]}]:[]),...(v.cancelled_at?[{at:v.cancelled_at,who:v.cancelled_by,category:'Vale',description:'Vale cancelado por '+who(v.cancelled_by),detail:[brl(v.amount_cents),'Motivo: '+v.cancellation_reason]}]:[])]),
  ...rows.powerExpenseEvents.map(x=>({at:x.occurred_at,who:x.actor_id,category:'Despesa Power',description:(x.action==='created'?'Despesa registrada por ':'Despesa corrigida por ')+who(x.actor_id),detail:[brl(x.new_amount_cents),x.reason||'']})),
  ...rows.expenseEvents.map(x=>({at:x.occurred_at,who:x.actor_id,category:'Despesa WS',description:(x.action==='created'?'Despesa registrada por ':'Despesa corrigida por ')+who(x.actor_id),detail:[brl(x.new_amount_cents),x.reason||'']}))
@@ -1073,7 +1086,7 @@ document.addEventListener('click',async e=>{
   if(act==='my-feedback'){closeModal();goView('feedback');}
   if(act==='reply-feedback')openReplyFeedback(rows.feedback.find(f=>f.id===btn.dataset.id));
   if(act==='new-vale')openVale();
-  if(act==='pay-vale')openPayVale(rows.vales.find(x=>x.id===btn.dataset.id));
+  if(act==='debit-credit')openDebitCredit();
   if(act==='cancel-vale'){const v=rows.vales.find(x=>x.id===btn.dataset.id);if(v)openVale(v);}
   if(act==='remind-ws')await remindWS();
   if(act==='new-expense')openExpense();
@@ -1089,6 +1102,7 @@ document.addEventListener('change',e=>{
  if(e.target.id==='sales-month'){saleMonth=e.target.value;applySearchFilters();return;}
  if(e.target.id==='sales-state'){saleState=e.target.value;applySearchFilters();return;}
  if(e.target.id==='settlements-state'){settleState=e.target.value;applySearchFilters();return;}
+ if(e.target.id==='credit-month'){creditMonth=e.target.value;render();return;}
  if(e.target.id==='feedback-filter'){feedbackFilter=e.target.value;render();return;}
  if(e.target.id==='settlement-month'){settlementMonth=e.target.value;selectedSettle.clear();render();return;}
  if(e.target.matches('[data-select-settle]')){
@@ -1348,7 +1362,8 @@ function openSettlement(s) {
  const body='<div class="note">Bateria <b>'+esc(batteryDisplay(b))+'</b> · Status: <b>'+sts[0]+'</b> · Total: <b>'+brl(s.owed_cents)+'</b> · Pago: <b>'+brl(cashReceived(s))+'</b> · Vales usados: <b>'+brl(appliedVale(s.id))+'</b> · Pendente: <b>'+brl(remaining(s))+'</b></div>'+
  '<form id="settlement-form" class="field-grid" style="margin-top:16px">'+
  selectField('Operação','action',opts,remaining(s)?'payment':'adjust_owed','id="settlement-action"')+
- field('Valor da operação / dinheiro recebido (R$)','amount','number',fromCents(remaining(s)),'step="0.01" min="0"')+
+ field('Valor recebido do Wanderson (R$)','amount','number',fromCents(remaining(s)),'step="0.01" min="0"')+
+ '<div id="full-sale-value-field" class="field wide" '+(remaining(s)?'':'hidden')+'><button id="full-sale-value" type="button" class="btn secondary">Usar valor total da venda</button><small>Se recebeu o valor inteiro, a diferença acima do repasse gera crédito automaticamente.</small></div>'+
  '<div id="single-vale-field" '+(remaining(s)?'':'hidden')+'>'+field('Desconto de vale (R$)','vale','number','0.00','step="0.01" min="0" max="'+fromCents(Math.min(remaining(s),availableVales()))+'"')+'<small>Disponível: '+brl(availableVales())+'</small></div>'+
  '<div id="single-credit-field" '+(remaining(s)?'':'hidden')+'>'+field('Usar crédito (R$)','credit','number','0.00','step="0.01" min="0" max="'+fromCents(Math.min(remaining(s),creditBalance()))+'"')+'<small>Crédito disponível: '+brl(creditBalance())+' · Deixe 0 para guardar.</small></div>'+
  '<div id="single-credit-preview" class="note wide" '+(remaining(s)?'':'hidden')+'></div>'+
@@ -1359,7 +1374,7 @@ function openSettlement(s) {
  action.addEventListener('change',()=>{
   const amount=$('#settlement-form [name=amount]');
   amount.disabled=['waive','reopen'].includes(action.value);
-  $('#single-vale-field').hidden=action.value!=='payment';
+  $('#single-vale-field').hidden=action.value!=='payment';$('#full-sale-value-field').hidden=action.value!=='payment';
   $('#single-credit-field').hidden=action.value!=='payment';$('#single-credit-preview').hidden=action.value!=='payment';
   $('#settlement-form [name=credit]').value='0.00';
   $('#settlement-form [name=vale]').value='0.00';
@@ -1374,6 +1389,7 @@ function openSettlement(s) {
  const extra=Math.max(0,cash+vale+credit-due),left=Math.max(0,due-cash-vale-credit);
  $('#single-credit-preview').innerHTML=paymentSummary(cash,vale,credit,extra,left);}
  singleForm.addEventListener('input',e=>{if(['vale','credit'].includes(e.target.name))singleForm.elements.amount.value=fromCents(Math.max(0,remaining(s)-readMoney('vale')-readMoney('credit')));previewSingle();});
+ $('#full-sale-value').addEventListener('click',()=>{const sale=rows.allSales.find(x=>x.id===s.sale_id);if(!sale)return;singleForm.elements.credit.value='0.00';singleForm.elements.vale.value='0.00';singleForm.elements.amount.value=fromCents(sale.sale_price_cents);previewSingle();});
  previewSingle();
  $('#settlement-form').addEventListener('submit',e=>{
   e.preventDefault();const d=Object.fromEntries(new FormData(e.currentTarget));
