@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="./notifications.css?v=1">
 <link rel="stylesheet" href="./ws-receipt.css?v=2">
 <link rel="stylesheet" href="./sale-drafts.css?v=1">
-<link rel="stylesheet" href="./calm-ui.css?v=3">
+<link rel="stylesheet" href="./calm-ui.css?v=4">
 <title>Power Baterias × WS Baterias — Gestão</title>
 </head>
 <body>
@@ -52,7 +52,7 @@
   </aside>
   <div class="workspace">
     <header class="topbar">
-      <div class="topbar-title"><span class="eyebrow">Power × WS</span><h1 id="heading">Visão geral</h1><p id="subtitle">Acompanhamento da operação</p></div>
+      <div class="topbar-title"><span class="eyebrow">Power × WS</span><h1 id="heading">Visão geral</h1><p id="subtitle">Acompanhamento da operação</p><span id="pbws-connection" data-state="syncing" role="status">Conectando…</span></div>
       <div class="topbar-right">
         <button id="pbws-bell" class="outline-btn notif-bell" type="button" aria-label="Notificações" aria-expanded="false" aria-controls="pbws-notif-panel"><span aria-hidden="true">🔔</span><span id="pbws-bell-count" class="notif-count" hidden>0</span></button>
         <div class="account-pill"><strong id="account-details">Conta autorizada</strong><span id="role-label">Verificando perfil</span></div>
@@ -79,7 +79,7 @@
 </div>
 <div id="toast" hidden role="status" aria-live="polite"></div>
 <script type="module" src="./auth.js?v=5"></script>
-<script type="module" src="./app.js?v=21"></script>
+<script type="module" src="./app.js?v=22"></script>
 <script type="module" src="./notifications.js?v=2"></script>
 </body>
 </html>
