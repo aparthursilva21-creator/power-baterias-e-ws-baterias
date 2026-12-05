@@ -1,6 +1,6 @@
 import {receiptHTML,downloadReceipt,shareReceipt,soldBatteryName} from './ws-receipt.js?v=3';
 import {SaleDraftStore,SALE_DRAFT_MINUTES} from './sale-drafts.js?v=1';
-import {downloadPeriodPDF} from './report-pdf.js?v=4';
+import {downloadPeriodPDF} from './report-pdf.js?v=5';
 
 /* Power Baterias × WS Baterias
    Operação remota: Supabase Auth + RLS + funções SQL transacionais.
@@ -55,6 +55,7 @@ function brazilInputDateTime(value){
  return dayKey(value)+'T'+v('hour')+':'+v('minute');
 }
 let reportMonth = monthKey(new Date());
+let settlementMonth=monthKey(new Date());
 let reportDay = dayKey(new Date());
 let reportYear = dayKey(new Date()).slice(0,4);
 let reportMode = 'month';
@@ -124,7 +125,8 @@ const battery = id => rows.batteries.find(b => b.id === id);
 const saleFor = id => rows.sales.find(s => s.battery_id === id);
 const settleFor = id => rows.settlements.find(s => s.battery_id === id);
 const appliedVale = (id,key='settlement_id') => rows.valeAllocations.filter(a=>a[key]===id).reduce((sum,a)=>sum+Number(a.amount_cents),0);
-const valeBalance = v => v.cancelled_at?0:Math.max(0,Number(v.amount_cents)-appliedVale(v.id,'vale_id'));
+const valeIssuedOn=v=>v.issued_on||dayKey(v.created_at);
+const valeBalance = v => v.cancelled_at?0:Math.max(0,Number(v.amount_cents)-Number(v.direct_paid_cents||0)-appliedVale(v.id,'vale_id'));
 const availableVales = () => rows.vales.reduce((sum,v)=>sum+valeBalance(v),0);
 const creditTotals=(id=null,key='settlement_id')=>rows.creditEvents.filter(c=>id===null||c[key]===id).reduce((a,c)=>({generated:a.generated+Number(c.generated_cents),used:a.used+Number(c.used_cents)}),{generated:0,used:0});
 const creditBalance=()=>{const c=creditTotals();return c.generated-c.used;};
@@ -358,7 +360,7 @@ window.addEventListener('pbws:logout',()=>{
   clearTimeout(draftSaveTimer);
   activeSaleDraft=null;draftStore=null;draftCache={sale:null,historical_sale:null};
   api=null;user=null;role=null;ready=false;report=null;rows={batteries:[],sales:[],settlements:[],batches:[],batchItems:[],expenses:[],events:[],activity:[],expenseEvents:[],staff:[],saleRevisions:[],powerExpenses:[],powerExpenseEvents:[],financialReviews:[],financialReviewEvents:[],vales:[],valeAllocations:[],allSales:[],allSettlements:[],creditEvents:[]};
-  selectedSettle.clear();if(timer)clearInterval(timer);timer=null;
+  selectedSettle.clear();settlementMonth=monthKey(new Date());if(timer)clearInterval(timer);timer=null;
   clearTimeout(liveRefreshDebounce);
   if(liveChannel && oldApi)void oldApi.removeChannel(liveChannel);
   liveChannel=null;closeModal();
@@ -541,25 +543,58 @@ function salesView(){
  '</div>')+
  '<div class="sales-layout">'+panel('Vendas registradas',tbl(['Data da venda / Cadastro','Bateria','Cliente','Venda','Garantia','Acerto','Ações'],content))+'</div>';
 }
+function monthLabel(key){
+ const [year,month]=key.split('-').map(Number);
+ const value=new Intl.DateTimeFormat('pt-BR',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(Date.UTC(year,month-1,1)));
+ return value.charAt(0).toUpperCase()+value.slice(1);
+}
+function settlementSaleMonth(st){
+ const sale=rows.allSales.find(s=>s.id===st.sale_id);
+ return sale?monthKey(sale.sold_at):monthKey(st.created_at);
+}
+function settlementsForMonth(){return rows.settlements.filter(st=>settlementSaleMonth(st)===settlementMonth);}
 function valePanel(){
- const html=rows.vales.map(v=>{
- const used=appliedVale(v.id,'vale_id'),left=valeBalance(v);
- const status=v.cancelled_at?'Cancelado':left===0?'Utilizado':used?'Parcial':'Disponível';
- return '<div class="list-entry"><div><strong>'+esc(v.description)+'</strong><small>'+stamp(v.created_at)+' · '+esc(staffName(v.created_by))+'</small><small>Original: '+brl(v.amount_cents)+' · Utilizado: '+brl(used)+(v.cancelled_at?' · '+esc(v.cancellation_reason):'')+'</small></div><div class="text-right"><strong>'+brl(left)+'</strong><small>'+statusBadge(status,left?'yellow':'gray')+'</small>'+
- (canPay()&&!v.cancelled_at&&!used?'<button class="btn tiny danger" data-act="cancel-vale" data-id="'+v.id+'">Cancelar</button>':'')+'</div></div>';
- }).join('')||'<div class="empty">Nenhum vale registrado.</div>';
- return panel('Vales do Wanderson','<div class="panel-body lined-list"><div class="note"><b>Saldo disponível para descontar: '+brl(availableVales())+'</b><p>Registre um vale e escolha quanto descontar ao fazer o acerto. O valor descontado não conta como dinheiro recebido. Cada vale só pode ser usado até seu saldo.</p></div>'+html+'</div>',canPay()?button('+ Registrar vale','new-vale'):'');
+ const relevant=rows.vales.filter(v=>valeBalance(v)>0||valeIssuedOn(v).slice(0,7)===settlementMonth||(v.direct_paid_on||'').slice(0,7)===settlementMonth||rows.valeAllocations.some(a=>a.vale_id===v.id&&monthKey(a.applied_at)===settlementMonth));
+ const html=relevant.map(v=>{
+ const used=appliedVale(v.id,'vale_id'),direct=Number(v.direct_paid_cents||0),left=valeBalance(v);
+ const status=v.cancelled_at?'Cancelado':left===0?'Quitado':used?'Parcial':'Pendente';
+ return '<div class="list-entry"><div style="min-width:0"><strong>'+esc(v.description)+'</strong><small>Vale em '+dateBR(valeIssuedOn(v))+' · Registrado por '+esc(staffName(v.created_by))+'</small><small>Original: '+brl(v.amount_cents)+' · Descontado em acertos: '+brl(used)+(v.cancelled_at?' · '+esc(v.cancellation_reason):'')+'</small>'+
+ (direct?'<small>Quitado separadamente: '+brl(direct)+' em '+dateBR(v.direct_paid_on)+' · '+esc(staffName(v.direct_paid_by))+' · '+esc(v.direct_paid_note)+'</small>':'')+
+ '</div><div class="text-right"><strong>'+brl(left)+'</strong><small>'+statusBadge(status,v.cancelled_at?'gray':left?'yellow':'green')+'</small>'+
+ (canPay()&&left>0?'<button type="button" class="btn tiny" data-act="pay-vale" data-id="'+v.id+'">Quitar vale</button>':'')+
+ (canPay()&&!v.cancelled_at&&!used&&!direct?'<button type="button" class="btn tiny danger" data-act="cancel-vale" data-id="'+v.id+'">Cancelar</button>':'')+'</div></div>';
+ }).join('')||'<div class="empty">Nenhum vale deste mês ou pendente.</div>';
+ return panel('Vales do Wanderson','<div class="panel-body lined-list"><div class="note"><b>Saldo pendente geral: '+brl(availableVales())+'</b><p>Mostrando vales pendentes de todos os meses e os registros do mês selecionado. Vales quitados não entram no próximo desconto.</p></div>'+html+'</div>',canPay()?button('+ Registrar vale','new-vale'):'');
 }
 function openVale(v=null){
  if(!canPay())return toast('Apenas Sandro ou administrador podem gerenciar vales.','error');
- const cancelling=!!v;
- const body='<form id="vale-form" class="field-grid">'+(cancelling?'<div class="note wide">Cancelar vale de '+brl(v.amount_cents)+': '+esc(v.description)+'</div>':field('Valor do vale (R$)','amount','number','','min="0.01" max="1000000" step="0.01" required'))+
+ const cancelling=!!v,today=dayKey(new Date());
+ const body='<form id="vale-form" class="field-grid">'+(cancelling?'<div class="note wide">Cancelar vale de '+brl(v.amount_cents)+': '+esc(v.description)+'</div>':
+ field('Valor do vale (R$)','amount','number','','min="0.01" max="1000000" step="0.01" required')+
+ field('Data em que pegou o vale','issued','date',today,'required min="2000-01-01" max="'+today+'"')+
+ selectField('Situação do vale','status',[['pending','Pendente'],['paid','Já quitado']],'pending','id="vale-status"')+
+ '<div id="vale-paid-fields" class="wide" hidden>'+field('Data da quitação','paid_on','date',today,'max="'+today+'"')+
+ '<label class="field"><span>Como foi quitado? (PIX, dinheiro ou acerto já registrado)</span><textarea name="paid_note" maxlength="300" placeholder="Ex.: pago por PIX"></textarea></label><div class="note">A quitação é registrada separadamente. Não haverá desconto em um novo acerto nem lançamento duplicado nas vendas.</div></div>')+
  '<label class="field wide"><span>'+(cancelling?'Motivo do cancelamento':'Descrição do vale')+'</span><textarea name="description" required minlength="'+(cancelling?5:3)+'" maxlength="300" placeholder="Ex.: vale combinado com Wanderson"></textarea></label></form>';
  modal(cancelling?'Cancelar vale':'Registrar vale',body,'<button type="button" class="btn secondary" data-modal-close>Voltar</button><button class="btn" form="vale-form" type="submit">'+(cancelling?'Confirmar cancelamento':'Salvar vale')+'</button>');
+ if(!cancelling)$('#vale-status').addEventListener('change',e=>{$('#vale-paid-fields').hidden=e.target.value!=='paid';});
  $('#vale-form').addEventListener('submit',e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.currentTarget));
  try{if(cancelling)void runRpc('cancel_ws_vale',{p_vale_id:v.id,p_reason:d.description.trim()},'Vale cancelado e preservado no histórico.');
- else void runRpc('record_ws_vale',{p_amount_cents:cents(d.amount),p_description:d.description.trim()},'Vale registrado. Disponível para desconto nos acertos.');
+ else{
+ const paid=d.status==='paid';
+ if(paid&&(!d.paid_on||d.paid_on<d.issued||d.paid_note.trim().length<3))return toast('Informe a data e como o vale foi quitado.','error');
+ void runRpc('record_ws_vale_dated',{p_amount_cents:cents(d.amount),p_description:d.description.trim(),p_issued_on:d.issued,p_paid_on:paid?d.paid_on:null,p_paid_note:paid?d.paid_note.trim():null},paid?'Vale quitado registrado. Nenhum saldo pendente.':'Vale registrado. Disponível para desconto nos acertos.');
+ }
  }catch(err){toast(explain(err),'error');}});
+}
+function openPayVale(v){
+ if(!canPay()||!v||valeBalance(v)<=0)return toast('Este vale não possui saldo pendente.','error');
+ const today=dayKey(new Date());
+ const body='<div class="note"><b>Saldo a quitar: '+brl(valeBalance(v))+'</b><p>Registre somente uma quitação que realmente aconteceu. O vale não será mais descontado em outro acerto.</p></div>'+
+ '<form id="pay-vale-form" class="field-grid" style="margin-top:12px">'+field('Data em que foi quitado','paid_on','date',today,'required min="'+valeIssuedOn(v)+'" max="'+today+'"')+
+ '<label class="field wide"><span>Como foi quitado?</span><textarea name="note" required minlength="3" maxlength="300" placeholder="Ex.: pago por PIX ou acerto já registrado"></textarea></label></form>';
+ modal('Quitar vale',body,'<button type="button" class="btn secondary" data-modal-close>Voltar</button><button type="submit" class="btn" form="pay-vale-form">Confirmar quitação</button>');
+ $('#pay-vale-form').addEventListener('submit',e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.currentTarget));void runRpc('mark_ws_vale_paid',{p_vale_id:v.id,p_paid_on:d.paid_on,p_note:d.note.trim()},'Vale quitado e registrado no histórico.');});
 }
 function creditView(){
  const totals=creditTotals(),balance=creditBalance(),vales=availableVales();
@@ -573,7 +608,10 @@ function creditView(){
  panel('Movimentações de crédito','<div class="panel-body lined-list">'+(items||'<div class="empty">Nenhum crédito movimentado.</div>')+'</div>');
 }
 function settlementView() {
- const pending=rows.settlements.filter(x=>remaining(x)>0);
+ const monthRows=settlementsForMonth();
+ const pending=monthRows.filter(x=>remaining(x)>0);
+ const otherPending=rows.settlements.filter(x=>remaining(x)>0&&settlementSaleMonth(x)!==settlementMonth);
+ const monthKeys=[...new Set([settlementMonth,monthKey(new Date()),...rows.settlements.map(settlementSaleMonth),...rows.batches.map(b=>monthKey(b.settled_at)),...rows.events.map(e=>monthKey(e.effective_at||e.occurred_at)),...rows.vales.flatMap(v=>[valeIssuedOn(v).slice(0,7),v.direct_paid_on?.slice(0,7)].filter(Boolean))])].sort().reverse();
  const openReviews=rows.financialReviews.filter(x=>x.status==='pending');
  const recentReviews=rows.financialReviews.filter(x=>x.status==='resolved').slice(0,5);
  const reviewRow=r=>{
@@ -602,18 +640,19 @@ function settlementView() {
        recentReviews.map(reviewRow).join('')+'</details>':'')+'</div>'):'';
 
  const total=pending.reduce((a,x)=>a+remaining(x),0);
- const rowsHtml=rows.settlements.map(s=>{
+ const rowsHtml=monthRows.map(s=>{
   const b=battery(s.battery_id),sale=saleFor(s.battery_id),sts=settlingStatus(s);
   const pick=canPay()&&remaining(s)>0?'<input type="checkbox" data-select-settle="'+s.id+'" aria-label="Selecionar acerto '+esc(batteryDisplay(b))+'" '+(selectedSettle.has(s.id)?'checked':'')+'>':'';
   const actions=canPay()?'<button class="btn tiny secondary" type="button" data-act="single-settlement" data-id="'+s.id+'">Gerenciar</button>':'—';
   return '<tr><td>'+pick+'</td><td><div class="cell-main">'+esc(batteryDisplay(b))+'</div><div class="cell-sub">'+(b?.amperage_ah?esc(b.amperage_ah+' Ah'):'Venda registrada')+'</div></td><td>'+stamp(sale?.sold_at)+'</td><td>'+esc(sale?.customer_name||'—')+'<div class="cell-sub">Venda '+brl(sale?.sale_price_cents||0)+'</div></td><td>'+brl(s.owed_cents)+'</td><td>'+brl(cashReceived(s))+'<div class="cell-sub">Vale: '+brl(appliedVale(s.id))+' · Crédito usado: '+brl(creditTotals(s.id).used)+' · Gerado: '+brl(creditTotals(s.id).generated)+'</div></td><td>'+brl(remaining(s))+'</td><td>'+statusBadge(sts[0],sts[1])+'</td><td>'+actions+'</td></tr>';
  }).join('');
- const batchesHtml=rows.batches.slice(0,10).map(x=>'<div class="list-entry"><div><strong>Acerto em lote</strong><small>'+stamp(x.settled_at)+' · '+esc(staffName(x.created_by))+' · '+esc(METHODS[x.payment_method]||x.payment_method)+'</small></div><div class="text-right"><strong>'+brl(Number(x.total_paid_cents)-appliedVale(x.id,'batch_id')-creditTotals(x.id,'batch_id').used+creditTotals(x.id,'batch_id').generated)+'</strong><small>Vale: '+brl(appliedVale(x.id,'batch_id'))+'</small><small>Crédito usado: '+brl(creditTotals(x.id,'batch_id').used)+' · Gerado: '+brl(creditTotals(x.id,'batch_id').generated)+'</small><small>'+rows.batchItems.filter(y=>y.batch_id===x.id).length+' bateria(s)</small></div></div>').join('')||'<div class="empty">Nenhum lote registrado.</div>';
- return heading('Acertos','Selecione uma ou várias baterias vendidas para confirmar os repasses.',canPay()?'<div class="btn-row">'+button('✓ Acertar selecionadas','batch-settle')+(pending.length?button('🔔 Cobrar WS','remind-ws','secondary'):'')+'</div>':'')+
- '<div class="stat-grid">'+stat('Saldo pendente',brl(total),true)+stat('Baterias pendentes',String(pending.length))+stat('Já recebido · total',brl(rows.settlements.reduce((a,s)=>a+cashReceived(s),0)))+stat('Acertos encerrados',String(rows.settlements.filter(s=>remaining(s)===0).length))+'</div>'+
+ const batchesHtml=rows.batches.filter(x=>monthKey(x.settled_at)===settlementMonth).map(x=>'<div class="list-entry"><div><strong>Acerto em lote</strong><small>'+stamp(x.settled_at)+' · '+esc(staffName(x.created_by))+' · '+esc(METHODS[x.payment_method]||x.payment_method)+'</small></div><div class="text-right"><strong>'+brl(Number(x.total_paid_cents)-appliedVale(x.id,'batch_id')-creditTotals(x.id,'batch_id').used+creditTotals(x.id,'batch_id').generated)+'</strong><small>Vale: '+brl(appliedVale(x.id,'batch_id'))+'</small><small>Crédito usado: '+brl(creditTotals(x.id,'batch_id').used)+' · Gerado: '+brl(creditTotals(x.id,'batch_id').generated)+'</small><small>'+rows.batchItems.filter(y=>y.batch_id===x.id).length+' bateria(s)</small></div></div>').join('')||'<div class="empty">Nenhum acerto em lote neste mês.</div>';
+ return heading('Acertos por mês','Escolha o mês das vendas para acertar as baterias sem misturar períodos.',canPay()?'<div class="btn-row">'+button('✓ Acertar selecionadas','batch-settle')+(pending.length?button('🔔 Cobrar WS','remind-ws','secondary'):'')+'</div>':'')+
+ '<div class="panel"><div class="panel-body">'+selectField('Mês das vendas','settlement_month',monthKeys.map(k=>[k,monthLabel(k)]),settlementMonth,'id="settlement-month"')+'<div class="note" style="margin-top:10px">'+(otherPending.length?'Outros meses: '+otherPending.length+' bateria(s) pendente(s), somando '+brl(otherPending.reduce((a,x)=>a+remaining(x),0))+'. Escolha o mês correspondente para acertar.':'Nenhuma pendência em outros meses.')+'</div></div></div>'+
+ '<div class="stat-grid">'+stat('Pendente das vendas do mês',brl(total),true)+stat('Baterias pendentes',String(pending.length))+stat('Recebido dessas vendas (acumulado)',brl(monthRows.reduce((a,s)=>a+cashReceived(s),0)))+stat('Acertos encerrados',String(monthRows.filter(s=>remaining(s)===0).length))+'</div>'+
  '<div class="panel"><div class="panel-body"><div class="list-entry"><div><strong>Crédito do Wanderson: '+brl(creditBalance())+'</strong><small>Use no acerto ou guarde para depois.</small></div>'+button('Ver créditos','credits','secondary')+'</div></div></div>'+valePanel()+reviewsPanel+
- panel('Controle por bateria',tbl(['','Bateria','Venda em','Cliente','Repasse','Recebido / vale','Falta','Situação',''],rowsHtml))+
- panel('Últimos acertos em lote','<div class="panel-body lined-list">'+batchesHtml+'</div>')+
+ panel('Vendas de '+monthLabel(settlementMonth),tbl(['','Bateria','Venda em','Cliente','Repasse','Recebido / vale','Falta','Situação',''],rowsHtml))+
+ panel('Acertos em lote realizados em '+monthLabel(settlementMonth),'<div class="panel-body lined-list">'+batchesHtml+'</div>')+
  '<div class="note">Apenas Sandro ou administrador podem confirmar pagamentos, corrigir valores ou dispensar cobrança. Cada alteração fica no histórico.</div>';
 }
 function expenseView(){
@@ -704,6 +743,7 @@ function reportSummary(r,period=reportWindow()){
  line('Pagamentos recebidos pela Power no período',brl(r.power_received_in_month_cents))+
  line('Vales descontados no período',brl(r.ws_vales_applied_cents))+
  line('Vales registrados no período',brl(r.ws_vales_registered_cents))+
+ line('Vales quitados separadamente no período',brl(r.ws_vales_direct_paid_cents))+
  line('Créditos gerados no período',brl(r.ws_credit_generated_cents))+
  line('Créditos utilizados no período',brl(r.ws_credit_used_cents))+
  line('Crédito disponível hoje',brl(r.ws_credit_balance_cents))+
@@ -784,7 +824,7 @@ function activityView(){
    return {at:x.occurred_at,who:x.actor_id,category:'Acerto',description:(labels[x.action]||'Acerto atualizado por ')+actor,detail};
  }),
  ...rows.creditEvents.map(c=>({at:c.occurred_at,who:c.actor_id,category:'Crédito',description:(Number(c.generated_cents)>0?'Crédito gerado por ':'Crédito utilizado por ')+who(c.actor_id),detail:[subject(rows.allSettlements.find(s=>s.id===c.settlement_id)),brl(Number(c.generated_cents)||Number(c.used_cents))]})),
- ...rows.vales.flatMap(v=>[{at:v.created_at,who:v.created_by,category:'Vale',description:'Vale registrado por '+who(v.created_by),detail:['Wanderson: '+brl(v.amount_cents),v.description]},...(v.cancelled_at?[{at:v.cancelled_at,who:v.cancelled_by,category:'Vale',description:'Vale cancelado por '+who(v.cancelled_by),detail:[brl(v.amount_cents),'Motivo: '+v.cancellation_reason]}]:[])]),
+ ...rows.vales.flatMap(v=>[{at:v.created_at,who:v.created_by,category:'Vale',description:'Vale registrado por '+who(v.created_by),detail:['Wanderson: '+brl(v.amount_cents),'Data do vale: '+dateBR(valeIssuedOn(v)),v.description]},...(v.direct_paid_recorded_at?[{at:v.direct_paid_recorded_at,who:v.direct_paid_by,category:'Vale',description:'Vale quitado por '+who(v.direct_paid_by),detail:[brl(v.direct_paid_cents),'Quitado em '+dateBR(v.direct_paid_on),v.direct_paid_note]}]:[]),...(v.cancelled_at?[{at:v.cancelled_at,who:v.cancelled_by,category:'Vale',description:'Vale cancelado por '+who(v.cancelled_by),detail:[brl(v.amount_cents),'Motivo: '+v.cancellation_reason]}]:[])]),
  ...rows.powerExpenseEvents.map(x=>({at:x.occurred_at,who:x.actor_id,category:'Despesa Power',description:(x.action==='created'?'Despesa registrada por ':'Despesa corrigida por ')+who(x.actor_id),detail:[brl(x.new_amount_cents),x.reason||'']})),
  ...rows.expenseEvents.map(x=>({at:x.occurred_at,who:x.actor_id,category:'Despesa WS',description:(x.action==='created'?'Despesa registrada por ':'Despesa corrigida por ')+who(x.actor_id),detail:[brl(x.new_amount_cents),x.reason||'']}))
  ].sort((a,b)=>new Date(b.at)-new Date(a.at)).slice(0,600);
@@ -848,6 +888,7 @@ document.addEventListener('click',async e=>{
   if(act==='single-settlement')openSettlement(rows.settlements.find(x=>x.id===btn.dataset.id));
   if(act==='batch-settle')openBatch();
   if(act==='new-vale')openVale();
+  if(act==='pay-vale')openPayVale(rows.vales.find(x=>x.id===btn.dataset.id));
   if(act==='cancel-vale'){const v=rows.vales.find(x=>x.id===btn.dataset.id);if(v)openVale(v);}
   if(act==='remind-ws')await remindWS();
   if(act==='new-expense')openExpense();
@@ -859,6 +900,7 @@ document.addEventListener('click',async e=>{
  }catch(err){toast(explain(err),'error');}
 });
 document.addEventListener('change',e=>{
+ if(e.target.id==='settlement-month'){settlementMonth=e.target.value;selectedSettle.clear();render();return;}
  if(e.target.matches('[data-select-settle]')){
   const id=e.target.dataset.selectSettle;
   if(e.target.checked)selectedSettle.add(id);else selectedSettle.delete(id);
@@ -1165,9 +1207,10 @@ function openSettlement(s) {
 
 async function remindWS(){
  if(!canPay())return toast('Somente Sandro ou administrador podem cobrar acertos.','error');
- const targetIds=[...selectedSettle].filter(id=>rows.settlements.some(s=>s.id===id&&remaining(s)>0));
+ const monthRows=settlementsForMonth();
+ const targetIds=[...selectedSettle].filter(id=>monthRows.some(s=>s.id===id&&remaining(s)>0));
  const selected=targetIds.length>0;
- const pending=rows.settlements.filter(s=>remaining(s)>0&&(selected?targetIds.includes(s.id):true));
+ const pending=monthRows.filter(s=>remaining(s)>0&&(selected?targetIds.includes(s.id):true));
  if(!pending.length)return toast('Não existem baterias pendentes para cobrar.','error');
  const total=pending.reduce((sum,x)=>sum+remaining(x),0);
  const ok=confirm('Enviar lembrete ao Wanderson sobre '+pending.length+
@@ -1175,7 +1218,7 @@ async function remindWS(){
  if(!ok)return;
  try{
   const {error}=await api.rpc('pbws_remind_ws',{
-    p_settlement_ids:selected?targetIds:null
+    p_settlement_ids:pending.map(s=>s.id)
   });
   if(error)throw error;
   toast('Lembrete registrado para Wanderson. O aviso no celular depende das notificações ativadas.');
@@ -1184,7 +1227,7 @@ async function remindWS(){
 
 function openBatch(){
  if(!canPay())return toast('Seu perfil não pode efetuar acertos.','error');
- const ss=rows.settlements.filter(s=>selectedSettle.has(s.id)&&remaining(s)>0);
+ const ss=settlementsForMonth().filter(s=>selectedSettle.has(s.id)&&remaining(s)>0);
  if(!ss.length)return toast('Selecione pelo menos uma bateria pendente na tabela.','error');
  if(ss.length>100)return toast('Selecione no máximo 100 baterias por lote.','error');
  const items=ss.map(s=>{
@@ -1204,7 +1247,7 @@ function openBatch(){
  '<div class="field-grid">'+selectField('Recebimento','method',[['pix','PIX'],['cash','Dinheiro'],['transfer','Transferência'],['other','Outro']],'pix')+
  field('Referência do pagamento','reference','text','','maxlength="150"')+
  '<label class="field wide"><span>Observação geral</span><textarea name="notes" maxlength="500"></textarea></label></div></form>';
- modal('Acertar '+ss.length+' bateria(s)',body,'<button type="button" class="btn secondary" data-modal-close>Cancelar</button><button type="submit" class="btn" form="batch-form">✓ Confirmar lote</button>');
+ modal('Acertar '+ss.length+' bateria(s) · '+monthLabel(settlementMonth),body,'<button type="button" class="btn secondary" data-modal-close>Cancelar</button><button type="submit" class="btn" form="batch-form">✓ Confirmar lote</button>');
  const readBatch=(el,name)=>{const n=Number($('[name='+name+']',el).value);return Number.isFinite(n)&&n>=0?Math.round(n*100):0;};
  $('#batch-form').addEventListener('input',e=>{
   if(['vale','credit'].includes(e.target.name)){const el=e.target.closest('[data-settle-item]'),st=rows.settlements.find(x=>x.id===el.dataset.settleItem);$('[name=paid]',el).value=fromCents(Math.max(0,readBatch(el,'owed')-Number(st.paid_cents)-Number(st.waived_cents)-readBatch(el,'vale')-readBatch(el,'credit')));}
