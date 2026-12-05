@@ -376,8 +376,7 @@ window.addEventListener('pbws:go-section',e=>{
  const view=e.detail?.view;
  if(!MENU.some(x=>x[0]===view))return;
  if(view==='expenses'&&!canExpense())return;
- current=view;report=null;if(ready)render();
- if(view==='reports'&&ready)void fetchReport();
+ if(ready)goView(view);else current=view;
 });
 
 window.addEventListener('pbws:logout',()=>{
@@ -398,37 +397,46 @@ function loadAll(silent=false){
  const promise=loadAllInternal(silent);activeLoad=promise;
  promise.finally(()=>{if(activeLoad===promise)activeLoad=null;});return promise;
 }
+async function fetchAllRows(client,table,order='id',ascending=true){
+ const data=[];const size=500;
+ for(let offset=0;;offset+=size){
+  let query=client.from(table).select('*').order(order,{ascending});
+  if(order!=='id')query=query.order('id',{ascending:true});
+  const r=await query.range(offset,offset+size-1);
+  if(r.error)return r;
+  const page=r.data||[];data.push(...page);if(page.length<size)return {data,error:null};
+ }
+}
 async function loadAllInternal(silent=false) {
   if(!api||refreshing) return;
   const requestApi=api,requestUser=user?.id;
   refreshing=true;connectionState('syncing');
   if(!silent&&!ready) $('#app-main').innerHTML='<div class="loading"><span class="loader"></span> Carregando dados seguros...</div>';
   const requests=[
-    ['batteries',api.from('used_batteries').select('*').order('created_at',{ascending:false})],
-    ['sales',api.from('used_battery_sales').select('*').order('sold_at',{ascending:false})],
-    ['settlements',api.from('used_battery_settlements').select('*').order('created_at',{ascending:false})],
-    ['batches',api.from('used_settlement_batches').select('*').order('settled_at',{ascending:false})],
+    ['batteries',fetchAllRows(requestApi,'used_batteries','created_at',false)],
+    ['sales',fetchAllRows(requestApi,'used_battery_sales','sold_at',false)],
+    ['settlements',fetchAllRows(requestApi,'used_battery_settlements','created_at',false)],
+    ['batches',fetchAllRows(requestApi,'used_settlement_batches','settled_at',false)],
     ['batchItems',api.from('used_settlement_batch_items').select('*')],
     ['events',api.from('used_settlement_events').select('*').order('occurred_at',{ascending:false}).limit(500)],
-    ['activity',api.from('used_battery_activity').select('*').order('occurred_at',{ascending:false}).limit(500)],
     ['saleRevisions',api.from('used_sale_revisions').select('*').order('occurred_at',{ascending:false}).limit(500)],
-    ['financialReviews',api.from('used_sale_financial_reviews').select('*').order('created_at',{ascending:false})],
-    ['financialReviewEvents',api.from('used_sale_financial_review_events').select('*').order('occurred_at',{ascending:false}).limit(500)],
-    ['vales',api.from('ws_vales').select('*').order('created_at',{ascending:false})],
-    ['valeAllocations',api.from('ws_vale_allocations').select('*')],
-    ['creditEvents',api.from('ws_credit_events').select('*').order('occurred_at',{ascending:false})],
-    ['feedback',api.from('pbws_feedback').select('*').order('created_at',{ascending:false})],
-    ['feedbackUpdates',api.from('pbws_feedback_updates').select('*').order('created_at',{ascending:true})],
+    ['financialReviews',fetchAllRows(requestApi,'used_sale_financial_reviews','created_at',false)],
+    ['vales',fetchAllRows(requestApi,'ws_vales','created_at',false)],
+    ['valeAllocations',fetchAllRows(requestApi,'ws_vale_allocations')],
+    ['creditEvents',fetchAllRows(requestApi,'ws_credit_events','occurred_at',false)],
+    ['feedback',fetchAllRows(requestApi,'pbws_feedback','created_at',false)],
     ['staff',api.rpc('get_power_ws_team')]
   ];
+  if(current==='activity')requests.push(['financialReviewEvents',requestApi.from('used_sale_financial_review_events').select('*').order('occurred_at',{ascending:false}).limit(500)]);
+  if(current==='feedback')requests.push(['feedbackUpdates',fetchAllRows(requestApi,'pbws_feedback_updates','created_at',true)]);
   if(canViewWSExpenses()) requests.push(
-    ['expenses',api.from('ws_expenses').select('*').order('spent_on',{ascending:false})],
-    ['expenseEvents',api.from('ws_expense_events').select('*').order('occurred_at',{ascending:false}).limit(300)]
+    ['expenses',fetchAllRows(requestApi,'ws_expenses','spent_on',false)]
   );
   if(canViewPowerExpenses())requests.push(
-    ['powerExpenses',api.from('power_expenses').select('*').order('spent_on',{ascending:false})],
-    ['powerExpenseEvents',api.from('power_expense_events').select('*').order('occurred_at',{ascending:false}).limit(300)]
+    ['powerExpenses',fetchAllRows(requestApi,'power_expenses','spent_on',false)]
   );
+  if(current==='activity'&&canViewWSExpenses())requests.push(['expenseEvents',requestApi.from('ws_expense_events').select('*').order('occurred_at',{ascending:false}).limit(300)]);
+  if(current==='activity'&&canViewPowerExpenses())requests.push(['powerExpenseEvents',requestApi.from('power_expense_events').select('*').order('occurred_at',{ascending:false}).limit(300)]);
   try {
     const resolved=await Promise.all(requests.map(async([key,promise])=>({key,...await promise})));
     if(api!==requestApi||user?.id!==requestUser)return;
@@ -513,6 +521,11 @@ function goView(view,resetScroll=false){
  if(!MENU.some(x=>x[0]===view)||(view==='expenses'&&!canExpense()))return;
  if(resetScroll)pageScroll.delete(view);
  current=view;render();if(view==='reports')void fetchReport();
+ if(['activity','feedback'].includes(view))void refreshDetailView(view);
+}
+async function refreshDetailView(view){
+ if(activeLoad)await activeLoad;
+ if(current===view&&api&&ready)await loadAll(true);
 }
 const feedbackCategories={bug:'Problema / bug',suggestion:'Sugestão',question:'Dúvida'};
 const feedbackStatuses={open:'Enviado',reviewing:'Em análise',resolved:'Resolvido'};
@@ -533,7 +546,7 @@ function feedbackView(){
  panel('Solicitações','<div class="panel-body feedback-list">'+(list||'<div class="empty">Nenhuma solicitação neste filtro.</div>')+'</div>');
 }
 function openHelp(){
- if(role==='admin'){current='feedback';render();return;}
+ if(role==='admin'){goView('feedback');return;}
  if(!['power','ws'].includes(role))return;
  const page=current;
  modal('Como podemos ajudar?','<div class="feedback-options"><button type="button" data-help-category="bug"><b>Encontrei um problema</b><small>Algo não está funcionando corretamente.</small></button><button type="button" data-help-category="suggestion"><b>Tenho uma sugestão</b><small>Uma ideia para melhorar o sistema.</small></button><button type="button" data-help-category="question"><b>Tenho uma dúvida</b><small>Preciso de ajuda para usar uma função.</small></button></div>','<button type="button" class="btn secondary" data-act="my-feedback">Minhas solicitações</button>');
@@ -1057,7 +1070,7 @@ document.addEventListener('click',async e=>{
   if(act==='single-settlement')openSettlement(rows.settlements.find(x=>x.id===btn.dataset.id));
   if(act==='batch-settle')openBatch();
   if(act==='help'||act==='new-feedback')openHelp();
-  if(act==='my-feedback'){closeModal();current='feedback';render();}
+  if(act==='my-feedback'){closeModal();goView('feedback');}
   if(act==='reply-feedback')openReplyFeedback(rows.feedback.find(f=>f.id===btn.dataset.id));
   if(act==='new-vale')openVale();
   if(act==='pay-vale')openPayVale(rows.vales.find(x=>x.id===btn.dataset.id));
