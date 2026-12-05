@@ -465,13 +465,13 @@ function render() {
   const entering=renderedView!==current;
   const oldY=window.scrollY;
   if(entering&&renderedView)pageScroll.set(renderedView,oldY);
-  const openDetails=$('#app-main details[open]').map(x=>x.dataset.persistKey||x.querySelector('summary')?.textContent).filter(Boolean);
+  const openDetails=$$('#app-main details[open]').map(x=>x.dataset.persistKey||x.querySelector('summary')?.textContent).filter(Boolean);
   nav(); const titlesDetails={dashboard:'A operação em tempo real',sales:'Todas as vendas registradas',settlements:'Valores devidos à Power após as vendas',credits:'Créditos de pagamentos excedentes do Wanderson',expenses:'Custos operacionais da WS',reports:'Fechamento financeiro e indicadores',warranties:'Garantias e prazos registrados',activity:'Registro de alterações e responsáveis',feedback:'Ajuda, sugestões e problemas do sistema'};
   $('#heading').textContent=titles[current] || 'Visão geral';
   $('#subtitle').textContent=titlesDetails[current]||'Controle compartilhado';
   const fn={dashboard:dashboardView,sales:salesView,settlements:settlementView,credits:creditView,expenses:expenseView,reports:reportView,warranties:warrantyView,activity:activityView,feedback:feedbackView}[current]||dashboardView;
   $('#app-main').innerHTML='<div class="page-stack'+(entering?' page-enter':'')+'">'+fn()+'</div>';
-  if(!entering)$('#app-main details').forEach(d=>{if(openDetails.includes(d.dataset.persistKey||d.querySelector('summary')?.textContent))d.open=true;});
+  if(!entering)$$('#app-main details').forEach(d=>{if(openDetails.includes(d.dataset.persistKey||d.querySelector('summary')?.textContent))d.open=true;});
   renderedView=current;applySearchFilters();
   if(entering)window.scrollTo({top:pageScroll.get(current)||0,behavior:'instant'});else if(Math.abs(window.scrollY-oldY)>5)window.scrollTo({top:oldY,behavior:'instant'});
   const help=$('#pbws-help-fab');if(help){help.hidden=!['ws','power','admin'].includes(role);help.setAttribute('aria-label',role==='admin'?'Abrir central de feedback':'Ajuda e feedback');const n=rows.feedback.filter(f=>f.status==='open').length;const count=$('#pbws-help-count');count.hidden=role!=='admin'||n===0;count.textContent=n>99?'99+':String(n);}
@@ -501,7 +501,7 @@ function applySearchFilters(){
  for(const kind of ['sales','settlements']){
  const root=$('#'+kind+'-results');if(!root)continue;
  const q=normalizeSearch(kind==='sales'?saleQuery:settleQuery),state=kind==='sales'?saleState:settleState;
- let count=0;for(const tr of $('tr[data-search]',root)){
+ let count=0;for(const tr of $$('tr[data-search]',root)){
  const match=(!q||q.split(/\s+/).every(t=>tr.dataset.search.includes(t)))&&(state==='all'||tr.dataset.status===state)&&(kind!=='sales'||saleMonth==='all'||tr.dataset.month===saleMonth);
  tr.hidden=!match;if(match)count++;
  }
@@ -537,7 +537,7 @@ function openHelp(){
  if(!['power','ws'].includes(role))return;
  const page=current;
  modal('Como podemos ajudar?','<div class="feedback-options"><button type="button" data-help-category="bug"><b>Encontrei um problema</b><small>Algo não está funcionando corretamente.</small></button><button type="button" data-help-category="suggestion"><b>Tenho uma sugestão</b><small>Uma ideia para melhorar o sistema.</small></button><button type="button" data-help-category="question"><b>Tenho uma dúvida</b><small>Preciso de ajuda para usar uma função.</small></button></div>','<button type="button" class="btn secondary" data-act="my-feedback">Minhas solicitações</button>');
- $('#dialog-content [data-help-category]').forEach(el=>el.addEventListener('click',()=>openFeedbackForm(el.dataset.helpCategory,page)));
+ $$('#dialog-content [data-help-category]').forEach(el=>el.addEventListener('click',()=>openFeedbackForm(el.dataset.helpCategory,page)));
 }
 function openFeedbackForm(category,page=current){
  if(!['power','ws'].includes(role))return;
@@ -1045,8 +1045,8 @@ document.addEventListener('click',async e=>{
   if(act==='sale-timeline')await openSaleTimeline(btn.dataset.id);
   if(act==='clear-sales'){saleQuery='';saleMonth='all';saleState='all';render();}
   if(act==='clear-settlements'){settleQuery='';settleState='all';render();}
-  if(act==='select-pending-visible'){for(const tr of $('#settlements-results tr[data-search]'))if(!tr.hidden){const c=tr.querySelector('[data-select-settle]');if(c){c.checked=true;selectedSettle.add(c.dataset.selectSettle);}}updateSelection();}
-  if(act==='clear-selection'){selectedSettle.clear();$('[data-select-settle]').forEach(c=>c.checked=false);updateSelection();}
+  if(act==='select-pending-visible'){for(const tr of $$('#settlements-results tr[data-search]'))if(!tr.hidden){const c=tr.querySelector('[data-select-settle]');if(c){c.checked=true;selectedSettle.add(c.dataset.selectSettle);}}updateSelection();}
+  if(act==='clear-selection'){selectedSettle.clear();$$('[data-select-settle]').forEach(c=>c.checked=false);updateSelection();}
   if(act==='open-notifications')$('#pbws-bell')?.click();
   if(act==='discard-sale-draft')await discardSaleDraft();
   if(act==='ws-receipt')await openWSReceiptById(btn.dataset.id);
