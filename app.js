@@ -30,6 +30,8 @@ let refreshing = false, submitting = false, ready = false, timer = null, report 
 let selectedSettle = new Set();
 let expenseBranch='ws';
 let feedbackFilter='all',feedbackError=false;
+let saleQuery='',saleMonth='all',saleState='all',settleQuery='',settleState='all',lastDataSignature='',lastRefreshAt=0,refreshDeferred=false,renderedView='',reportRequest=0;
+const pageScroll=new Map();
 let activeReceipt=null;
 let draftStore=null;
 let draftCache={sale:null,historical_sale:null};
@@ -186,6 +188,7 @@ function setBusy(value) {
 }
 async function runRpc(name, params, successMessage, afterSave=null) {
   if(submitting) return false;
+  if(!navigator.onLine){toast('Sem internet. Os campos continuam abertos; conecte-se antes de salvar.','error');return false;}
   setBusy(true);
   try {
     const {data,error} = await api.rpc(name,params);
@@ -310,6 +313,7 @@ async function boot(session) {
   const changedAccount=user?.id!==session.user.id;
   api=session.client;user=session.user;role=session.role;
   if(changedAccount){
+    lastDataSignature='';lastRefreshAt=0;refreshDeferred=false;pageScroll.clear();renderedView='';
     clearTimeout(draftSaveTimer);
     draftCache={sale:null,historical_sale:null};
     activeSaleDraft=null;
@@ -362,7 +366,7 @@ window.addEventListener('pbws:logout',()=>{
   clearTimeout(draftSaveTimer);
   activeSaleDraft=null;draftStore=null;draftCache={sale:null,historical_sale:null};
   api=null;user=null;role=null;ready=false;report=null;rows={batteries:[],sales:[],settlements:[],batches:[],batchItems:[],expenses:[],events:[],activity:[],expenseEvents:[],staff:[],saleRevisions:[],powerExpenses:[],powerExpenseEvents:[],financialReviews:[],financialReviewEvents:[],vales:[],valeAllocations:[],allSales:[],allSettlements:[],creditEvents:[],feedback:[],feedbackUpdates:[]};
-  feedbackFilter='all';feedbackError=false;
+  feedbackFilter='all';feedbackError=false;saleQuery='';saleMonth='all';saleState='all';settleQuery='';settleState='all';lastDataSignature='';lastRefreshAt=0;refreshDeferred=false;renderedView='';pageScroll.clear();reportRequest++;
   selectedSettle.clear();settlementMonth=monthKey(new Date());if(timer)clearInterval(timer);timer=null;
   clearTimeout(liveRefreshDebounce);
   if(liveChannel && oldApi)void oldApi.removeChannel(liveChannel);
@@ -372,8 +376,9 @@ if(window.pbwsSession)void boot(window.pbwsSession);
 window.addEventListener('focus',()=>{if(api&&ready&&!refreshing)void loadAll(true);});
 async function loadAll(silent=false) {
   if(!api||refreshing) return;
-  refreshing=true;
-  if(!silent) $('#app-main').innerHTML='<div class="loading"><span class="loader"></span> Carregando dados seguros...</div>';
+  const requestApi=api,requestUser=user?.id;
+  refreshing=true;connectionState('syncing');
+  if(!silent&&!ready) $('#app-main').innerHTML='<div class="loading"><span class="loader"></span> Carregando dados seguros...</div>';
   const requests=[
     ['batteries',api.from('used_batteries').select('*').order('created_at',{ascending:false})],
     ['sales',api.from('used_battery_sales').select('*').order('sold_at',{ascending:false})],
@@ -402,10 +407,14 @@ async function loadAll(silent=false) {
   );
   try {
     const resolved=await Promise.all(requests.map(async([key,promise])=>({key,...await promise})));
+    if(api!==requestApi||user?.id!==requestUser)return;
     feedbackError=resolved.some(x=>x.error&&['feedback','feedbackUpdates'].includes(x.key));
     const failed=resolved.find(x=>x.error&&!['feedback','feedbackUpdates'].includes(x.key));
     if(failed) throw new Error(failed.key+': '+explain(failed.error));
+    const signature=JSON.stringify(resolved.map(x=>[x.key,x.error?.message||null,x.data]));
+    const changed=signature!==lastDataSignature;
     for(const x of resolved)if(!x.error)rows[x.key]=x.data || [];
+    lastDataSignature=signature;lastRefreshAt=Date.now();connectionState('online');
     // Vendas canceladas ficam preservadas no banco e na auditoria, mas nao contam na operacao.
     rows.allSales=rows.sales;rows.allSettlements=rows.settlements;
     rows.sales=rows.sales.filter(s=>!s.cancelled_at);
@@ -414,21 +423,72 @@ async function loadAll(silent=false) {
     selectedSettle=new Set([...selectedSettle].filter(id=>rows.settlements.some(s=>s.id===id && remaining(s)>0)));
     if(!canViewWSExpenses()){rows.expenses=[];rows.expenseEvents=[];}
     if(!canViewPowerExpenses()){rows.powerExpenses=[];rows.powerExpenseEvents=[];}
-    ready=true;
-    render();
+    const initial=!ready;ready=true;
+    if(initial||!silent||changed){
+      if(silent&&!initial&&!submitting&&$('#app-main').contains(document.activeElement)&&document.activeElement.matches('input,select,textarea,button,summary'))refreshDeferred=true;
+      else{refreshDeferred=false;render();}
+    }
   } catch(err) {
+    if(api!==requestApi||user?.id!==requestUser)return;
+    connectionState(navigator.onLine?'error':'offline');
     if(!ready)setupError(explain(err));
-    else toast('Não foi possível atualizar: '+explain(err),'error');
+    else if(!silent)toast('Não foi possível atualizar: '+explain(err),'error');
   } finally{refreshing=false;}
 }
 function render() {
   if(!api||!ready) return;
+  refreshDeferred=false;
+  const entering=renderedView!==current;
+  const oldY=window.scrollY;
+  if(entering&&renderedView)pageScroll.set(renderedView,oldY);
+  const openDetails=$('#app-main details[open]').map(x=>x.dataset.persistKey||x.querySelector('summary')?.textContent).filter(Boolean);
   nav(); const titlesDetails={dashboard:'A operação em tempo real',sales:'Todas as vendas registradas',settlements:'Valores devidos à Power após as vendas',credits:'Créditos de pagamentos excedentes do Wanderson',expenses:'Custos operacionais da WS',reports:'Fechamento financeiro e indicadores',warranties:'Garantias e prazos registrados',activity:'Registro de alterações e responsáveis',feedback:'Ajuda, sugestões e problemas do sistema'};
   $('#heading').textContent=titles[current] || 'Visão geral';
   $('#subtitle').textContent=titlesDetails[current]||'Controle compartilhado';
   const fn={dashboard:dashboardView,sales:salesView,settlements:settlementView,credits:creditView,expenses:expenseView,reports:reportView,warranties:warrantyView,activity:activityView,feedback:feedbackView}[current]||dashboardView;
-  $('#app-main').innerHTML='<div class="page-stack">'+fn()+'</div>';
+  $('#app-main').innerHTML='<div class="page-stack'+(entering?' page-enter':'')+'">'+fn()+'</div>';
+  if(!entering)$('#app-main details').forEach(d=>{if(openDetails.includes(d.dataset.persistKey||d.querySelector('summary')?.textContent))d.open=true;});
+  renderedView=current;applySearchFilters();
+  if(entering)window.scrollTo({top:pageScroll.get(current)||0,behavior:'instant'});else if(Math.abs(window.scrollY-oldY)>5)window.scrollTo({top:oldY,behavior:'instant'});
   const help=$('#pbws-help-fab');if(help){help.hidden=!['ws','power','admin'].includes(role);help.setAttribute('aria-label',role==='admin'?'Abrir central de feedback':'Ajuda e feedback');const n=rows.feedback.filter(f=>f.status==='open').length;const count=$('#pbws-help-count');count.hidden=role!=='admin'||n===0;count.textContent=n>99?'99+':String(n);}
+}
+function connectionState(state){
+ const el=$('#pbws-connection');if(!el)return;
+ const offline=!navigator.onLine;
+ const text=offline?'Sem internet':state==='error'?'Falha na atualização':state==='syncing'?'Atualizando…':'Conectado';
+ el.dataset.state=offline?'offline':state;el.textContent=text;el.title=lastRefreshAt?'Última atualização: '+stamp(lastRefreshAt):'Aguardando dados';
+}
+window.addEventListener('offline',()=>connectionState('offline'));
+window.addEventListener('online',()=>{connectionState('syncing');if(api)void loadAll(true);});
+document.addEventListener('focusout',()=>{if(refreshDeferred)setTimeout(()=>{if(refreshDeferred&&!$('#app-main').contains(document.activeElement))render();},0);});
+function normalizeSearch(x){return String(x??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();}
+function saleSearchText(s,b,st){
+ return normalizeSearch([s?.customer_name,s?.customer_phone,s?.customer_phone?.replace(/\D/g,''),s?.vehicle_plate,s?.vehicle_plate?.replace(/[^a-z0-9]/gi,''),batteryDisplay(b),b?.brand,b?.model,b?.amperage_ah,brl(s?.sale_price_cents),fromCents(s?.sale_price_cents||0),brl(st?.owed_cents),stamp(s?.sold_at)].filter(Boolean).join(' '));
+}
+function searchToolbar(kind,months=[]){
+ const sales=kind==='sales',q=sales?saleQuery:settleQuery,state=sales?saleState:settleState;
+ return '<div class="panel search-panel"><div class="panel-body"><div class="field-grid">'+
+ '<label class="field wide"><span>Buscar por cliente, bateria, telefone, placa ou valor</span><input id="'+kind+'-query" type="search" autocomplete="off" placeholder="Digite para buscar..." value="'+esc(q)+'"></label>'+
+ (sales?selectField('Mês da venda','sales_month',[['all','Todos os meses'],...months.map(k=>[k,monthLabel(k)])],saleMonth,'id="sales-month"'):'')+
+ selectField('Situação do acerto','filter_status',[['all','Todas'],['pending','Pendentes'],['done','Concluídos']],state,'id="'+kind+'-state"')+
+ '</div><div class="search-meta"><span id="'+kind+'-count" role="status"></span>'+button('Limpar filtros','clear-'+kind,'secondary tiny')+'</div></div></div>';
+}
+function applySearchFilters(){
+ for(const kind of ['sales','settlements']){
+ const root=$('#'+kind+'-results');if(!root)continue;
+ const q=normalizeSearch(kind==='sales'?saleQuery:settleQuery),state=kind==='sales'?saleState:settleState;
+ let count=0;for(const tr of $('tr[data-search]',root)){
+ const match=(!q||q.split(/\s+/).every(t=>tr.dataset.search.includes(t)))&&(state==='all'||tr.dataset.status===state)&&(kind!=='sales'||saleMonth==='all'||tr.dataset.month===saleMonth);
+ tr.hidden=!match;if(match)count++;
+ }
+ const label=$('#'+kind+'-count');if(label)label.textContent=count+' registro(s) encontrado(s)';
+ const empty=$('#'+kind+'-empty');if(empty)empty.hidden=count>0;
+ }
+}
+function goView(view,resetScroll=false){
+ if(!MENU.some(x=>x[0]===view)||(view==='expenses'&&!canExpense()))return;
+ if(resetScroll)pageScroll.delete(view);
+ current=view;render();if(view==='reports')void fetchReport();
 }
 const feedbackCategories={bug:'Problema / bug',suggestion:'Sugestão',question:'Dúvida'};
 const feedbackStatuses={open:'Enviado',reviewing:'Em análise',resolved:'Resolvido'};
@@ -490,19 +550,17 @@ function dashboardView() {
  const desc=role==='power'?'Confira vendas, corrija informações e acompanhe os repasses.':
    role==='ws'?'Registre as vendas da WS e acompanhe os acertos com a Power.':
    'Visão compartilhada da parceria.';
- const primary=role==='power'?button('Ver e editar vendas','sales'):
+ const primary=role==='power'?button('Gerenciar acertos','settlements'):
    role==='ws'?button('+ Registrar uma venda','new-sale'):button('Conferir vendas','sales');
  return heading('Olá, '+name,desc,primary)+
   '<div class="stat-grid stat-grid-simple">'+
-  stat('Acertos ainda pendentes',brl(debt),true)+
-  stat('Vendas de hoje',String(daySales.length))+
-  stat('Vendas neste mês',brl(revenue))+'</div>'+
+  (role==='power'?stat('Acertos pendentes',brl(debt),true)+stat('Vales pendentes',brl(availableVales()))+stat('Crédito do Wanderson',brl(creditBalance())):stat('Vendas de hoje',String(daySales.length))+stat('Vendas neste mês',brl(revenue),true)+stat('Acertos pendentes',brl(debt)))+'</div>'+
   '<div class="home-shortcuts">'+
   '<div><strong>O que você precisa fazer?</strong><span>Atalhos para as tarefas do dia.</span></div>'+
   '<div class="btn-row">'+
-  button('Conferir vendas','sales','secondary')+
-  (canPay()?button('Gerenciar acertos','settlements','secondary'):'')+
-  button('Abrir notificações','open-notifications','secondary')+
+  (role==='ws'?button('+ Registrar venda','new-sale')+button('+ Registrar despesa','new-expense','secondary'):button('Gerenciar acertos','settlements')+button('+ Registrar vale','new-vale','secondary'))+
+  button('Conferir vendas','sales','secondary')+button('Créditos','credits','secondary')+button('Fechamento do mês','monthly-close','secondary')+
+  (role==='admin'?button('Feedback da equipe','feedback','secondary'):'')+
   '</div></div>'+
   '<div class="grid-2">'+
   panel('Últimas vendas','<div class="panel-body lined-list">'+salesHtml+'</div>',
@@ -513,7 +571,7 @@ function dashboardView() {
    '<div class="note warn">Existem acertos de vendas canceladas que precisam de conferência. '+
     (canPay()?'<button class="btn tiny secondary" data-act="settlements">Abrir acertos</button>':
       'O Sandro precisa conferir o financeiro.')+'</div>':'')+
- '<div class="home-help">As vendas são lançadas pela WS. Sandro e Wanderson podem corrigir ou cancelar, '+
+ '<div class="home-help">As vendas são lançadas pela WS. Sandro ou administrador podem corrigir ou cancelar, '+
   'com motivo registrado no histórico e aviso aos dois. Para receber alertas fora do site, '+
   'abra <strong>Notificações</strong> e ative os avisos neste celular.</div>';
 }
@@ -572,8 +630,8 @@ function salesView(){
   (canEditSale(s)?'<button type="button" class="btn tiny secondary" data-act="edit-sale" data-id="'+s.id+'">Editar venda</button>':'')+
   (canCancelSale(s)?'<button type="button" class="btn tiny danger" data-act="cancel-sale" data-id="'+s.id+'">Cancelar venda</button>':'')+
   '</div>';
- const allActions='<div class="row-actions">'+receiptButton+actions+'</div>';
- return '<tr><td><strong>'+stamp(s.sold_at)+'</strong>'+
+ const allActions='<div class="row-actions">'+receiptButton+'<button type="button" class="btn tiny secondary" data-act="sale-timeline" data-id="'+s.id+'">Detalhes e histórico</button>'+actions+'</div>';
+ return '<tr data-search="'+esc(saleSearchText(s,b,st))+'" data-status="'+(st&&remaining(st)>0?'pending':'done')+'" data-month="'+monthKey(s.sold_at)+'"><td><strong>'+stamp(s.sold_at)+'</strong>'+
  (s.is_historical?'<div style="margin-top:4px">'+statusBadge('Venda antiga','gray')+'</div>':'')+
  (dateRevision?'<div style="margin-top:4px">'+statusBadge('Data/hora corrigida','yellow')+'</div>':'')+
  '<div class="cell-sub">Registrada: '+stamp(s.recorded_at||s.sold_at)+' · '+esc(staffName(s.recorded_by||s.sold_by))+'</div></td><td>'+esc(batteryDisplay(b))+'<div class="cell-sub">'+(b?.amperage_ah?esc(b.amperage_ah+' Ah'):'Bateria vendida')+'</div></td><td><div class="cell-main">'+esc(s.customer_name)+'</div><div class="cell-sub">'+esc(s.customer_phone||'Sem telefone')+' · '+esc(s.vehicle_plate||'Sem placa')+'</div></td><td><strong>'+brl(s.sale_price_cents)+'</strong><div class="cell-sub">'+esc(METHODS[s.payment_method]||s.payment_method)+'</div></td><td>'+Number(s.warranty_days)+' dias</td><td>'+statusBadge(sts[0],sts[1])+'</td><td>'+allActions+'</td></tr>';
@@ -583,7 +641,8 @@ function salesView(){
  (canSell()?button('+ Venda de hoje','new-sale'):'')+
  (canBackdateSale()?button('◷ Lançar venda antiga','new-historical-sale','secondary'):'')+
  '</div>')+
- '<div class="sales-layout">'+panel('Vendas registradas',tbl(['Data da venda / Cadastro','Bateria','Cliente','Venda','Garantia','Acerto','Ações'],content))+'</div>';
+ searchToolbar('sales',[...new Set([monthKey(new Date()),...rows.sales.map(s=>monthKey(s.sold_at))])].sort().reverse())+
+ '<div class="sales-layout" id="sales-results">'+panel('Vendas registradas',tbl(['Data da venda / Cadastro','Bateria','Cliente','Venda','Garantia','Acerto','Ações'],content)+'<div id="sales-empty" class="empty" hidden>Nenhuma venda corresponde aos filtros.</div>')+'</div>';
 }
 function monthLabel(key){
  const [year,month]=key.split('-').map(Number);
@@ -649,6 +708,8 @@ function creditView(){
  '<div class="note">O crédito é usado somente quando Sandro informa um desconto no acerto. Vales e créditos permanecem separados; a diferença exibida é um indicador, não uma baixa automática.</div>'+
  panel('Movimentações de crédito','<div class="panel-body lined-list">'+(items||'<div class="empty">Nenhum crédito movimentado.</div>')+'</div>');
 }
+function selectionLabel(){const items=settlementsForMonth().filter(s=>selectedSettle.has(s.id)&&remaining(s)>0);return items.length+' selecionada(s) · '+brl(items.reduce((a,s)=>a+remaining(s),0));}
+function updateSelection(){const el=$('#settlement-selection');if(el)el.textContent=selectionLabel();}
 function settlementView() {
  const monthRows=settlementsForMonth();
  const pending=monthRows.filter(x=>remaining(x)>0);
@@ -686,14 +747,16 @@ function settlementView() {
   const b=battery(s.battery_id),sale=saleFor(s.battery_id),sts=settlingStatus(s);
   const pick=canPay()&&remaining(s)>0?'<input type="checkbox" data-select-settle="'+s.id+'" aria-label="Selecionar acerto '+esc(batteryDisplay(b))+'" '+(selectedSettle.has(s.id)?'checked':'')+'>':'';
   const actions=canPay()?'<button class="btn tiny secondary" type="button" data-act="single-settlement" data-id="'+s.id+'">Gerenciar</button>':'—';
-  return '<tr><td>'+pick+'</td><td><div class="cell-main">'+esc(batteryDisplay(b))+'</div><div class="cell-sub">'+(b?.amperage_ah?esc(b.amperage_ah+' Ah'):'Venda registrada')+'</div></td><td>'+stamp(sale?.sold_at)+'</td><td>'+esc(sale?.customer_name||'—')+'<div class="cell-sub">Venda '+brl(sale?.sale_price_cents||0)+'</div></td><td>'+brl(s.owed_cents)+'</td><td>'+brl(cashReceived(s))+'<div class="cell-sub">Vale: '+brl(appliedVale(s.id))+' · Crédito usado: '+brl(creditTotals(s.id).used)+' · Gerado: '+brl(creditTotals(s.id).generated)+'</div></td><td>'+brl(remaining(s))+'</td><td>'+statusBadge(sts[0],sts[1])+'</td><td>'+actions+'</td></tr>';
+  return '<tr data-search="'+esc(saleSearchText(sale,b,s))+'" data-status="'+(remaining(s)>0?'pending':'done')+'"><td>'+pick+'</td><td><div class="cell-main">'+esc(batteryDisplay(b))+'</div><div class="cell-sub">'+(b?.amperage_ah?esc(b.amperage_ah+' Ah'):'Venda registrada')+'</div></td><td>'+stamp(sale?.sold_at)+'</td><td>'+esc(sale?.customer_name||'—')+'<div class="cell-sub">Venda '+brl(sale?.sale_price_cents||0)+'</div></td><td>'+brl(s.owed_cents)+'</td><td>'+brl(cashReceived(s))+'<div class="cell-sub">Vale: '+brl(appliedVale(s.id))+' · Crédito usado: '+brl(creditTotals(s.id).used)+' · Gerado: '+brl(creditTotals(s.id).generated)+'</div></td><td>'+brl(remaining(s))+'</td><td>'+statusBadge(sts[0],sts[1])+'</td><td>'+actions+'</td></tr>';
  }).join('');
  const batchesHtml=rows.batches.filter(x=>monthKey(x.settled_at)===settlementMonth).map(x=>'<div class="list-entry"><div><strong>Acerto em lote</strong><small>'+stamp(x.settled_at)+' · '+esc(staffName(x.created_by))+' · '+esc(METHODS[x.payment_method]||x.payment_method)+'</small></div><div class="text-right"><strong>'+brl(Number(x.total_paid_cents)-appliedVale(x.id,'batch_id')-creditTotals(x.id,'batch_id').used+creditTotals(x.id,'batch_id').generated)+'</strong><small>Vale: '+brl(appliedVale(x.id,'batch_id'))+'</small><small>Crédito usado: '+brl(creditTotals(x.id,'batch_id').used)+' · Gerado: '+brl(creditTotals(x.id,'batch_id').generated)+'</small><small>'+rows.batchItems.filter(y=>y.batch_id===x.id).length+' bateria(s)</small></div></div>').join('')||'<div class="empty">Nenhum acerto em lote neste mês.</div>';
  return heading('Acertos por mês','Escolha o mês das vendas para acertar as baterias sem misturar períodos.',canPay()?'<div class="btn-row">'+button('✓ Acertar selecionadas','batch-settle')+(pending.length?button('🔔 Cobrar WS','remind-ws','secondary'):'')+'</div>':'')+
  '<div class="panel"><div class="panel-body">'+selectField('Mês das vendas','settlement_month',monthKeys.map(k=>[k,monthLabel(k)]),settlementMonth,'id="settlement-month"')+'<div class="note" style="margin-top:10px">'+(otherPending.length?'Outros meses: '+otherPending.length+' bateria(s) pendente(s), somando '+brl(otherPending.reduce((a,x)=>a+remaining(x),0))+'. Escolha o mês correspondente para acertar.':'Nenhuma pendência em outros meses.')+'</div></div></div>'+
  '<div class="stat-grid">'+stat('Pendente das vendas do mês',brl(total),true)+stat('Baterias pendentes',String(pending.length))+stat('Recebido dessas vendas (acumulado)',brl(monthRows.reduce((a,s)=>a+cashReceived(s),0)))+stat('Acertos encerrados',String(monthRows.filter(s=>remaining(s)===0).length))+'</div>'+
  '<div class="panel"><div class="panel-body"><div class="list-entry"><div><strong>Crédito do Wanderson: '+brl(creditBalance())+'</strong><small>Use no acerto ou guarde para depois.</small></div>'+button('Ver créditos','credits','secondary')+'</div></div></div>'+valePanel()+reviewsPanel+
- panel('Vendas de '+monthLabel(settlementMonth),tbl(['','Bateria','Venda em','Cliente','Repasse','Recebido / vale','Falta','Situação',''],rowsHtml))+
+ searchToolbar('settlements')+
+ (canPay()?'<div class="selection-toolbar"><span id="settlement-selection">'+esc(selectionLabel())+'</span><div class="btn-row">'+button('Selecionar pendentes visíveis','select-pending-visible','secondary tiny')+button('Limpar seleção','clear-selection','secondary tiny')+button('Acertar selecionadas','batch-settle','tiny')+'</div></div>':'')+
+ '<div class="settlement-layout" id="settlements-results">'+panel('Vendas de '+monthLabel(settlementMonth),tbl(['','Bateria','Venda em','Cliente','Repasse','Recebido / vale','Falta','Situação',''],rowsHtml)+'<div id="settlements-empty" class="empty" hidden>Nenhuma bateria corresponde aos filtros.</div>')+'</div>'+
  panel('Acertos em lote realizados em '+monthLabel(settlementMonth),'<div class="panel-body lined-list">'+batchesHtml+'</div>')+
  '<div class="note">Apenas Sandro ou administrador podem confirmar pagamentos, corrigir valores ou dispensar cobrança. Cada alteração fica no histórico.</div>';
 }
@@ -751,7 +814,7 @@ function reportView(){
    '</td><td>'+esc(s.customer_name)+'</td><td>'+brl(s.sale_price_cents)+
    '</td><td>'+brl(st?.owed_cents||0)+'</td><td>'+statusBadge(status[0],status[1])+'</td></tr>';
  }).join('');
- return heading('Relatórios','Relatórios por dia, mês e ano, com PDF para baixar.',
+ return heading(reportMode==='month'?'Fechamento mensal':'Relatórios','Confira os valores do período e baixe o PDF completo.',
   button('↻ Atualizar','fetch-report','secondary'))+
  '<div class="panel"><div class="panel-body"><div class="field-grid">'+mode+picker+
  '</div><div style="margin-top:14px">'+options+'</div></div></div>'+
@@ -791,7 +854,7 @@ function reportSummary(r,period=reportWindow()){
  line('Crédito disponível hoje',brl(r.ws_credit_balance_cents))+
  line('Vales disponíveis hoje',brl(r.ws_vale_balance_cents))+
  line('Crédito menos vales · saldo atual',brl(r.ws_credit_minus_vales_cents))+
- line('Desses, referentes a vendas canceladas',brl(r.power_cancelled_receipts_in_period_cents))+
+ line('Recebimentos de vendas canceladas',brl(r.power_cancelled_receipts_in_period_cents))+
  line('Conciliações pendentes hoje',String(r.financial_reviews_pending_count||0))+
  line('Valor de pagamentos a conferir',brl(r.financial_reviews_pending_paid_cents))+
  line('Vendas do período com acerto encerrado',String(r.fully_settled_sales_in_month))+
@@ -907,8 +970,7 @@ document.addEventListener('click',async e=>{
   const next=view.dataset.view;
   if(next==='expenses'&&!canExpense())return;
   const menu=view.closest('.nav-more');if(menu)menu.open=false;
-  current=next;report=null;render();window.scrollTo({top:0,behavior:'smooth'});
-  if(next==='reports')void fetchReport();
+  goView(next);
   return;
  }
  const btn=e.target.closest('[data-act]');
@@ -916,10 +978,16 @@ document.addEventListener('click',async e=>{
  const act=btn.dataset.act;
  if(act==='refresh'){await loadAll(false);return;}
  if(!ready)return;
- if(titles[act]){current=act;report=null;render();if(act==='reports')void fetchReport();return;}
+ if(titles[act]){goView(act);return;}
  try {
   if(act==='refresh')await loadAll(true);
   if(act==='new-sale')openSale();
+  if(act==='monthly-close'){reportMode='month';reportMonth=monthKey(new Date());report=null;reportSelection=null;goView('reports',true);}
+  if(act==='sale-timeline')await openSaleTimeline(btn.dataset.id);
+  if(act==='clear-sales'){saleQuery='';saleMonth='all';saleState='all';render();}
+  if(act==='clear-settlements'){settleQuery='';settleState='all';render();}
+  if(act==='select-pending-visible'){for(const tr of $('#settlements-results tr[data-search]'))if(!tr.hidden){const c=tr.querySelector('[data-select-settle]');if(c){c.checked=true;selectedSettle.add(c.dataset.selectSettle);}}updateSelection();}
+  if(act==='clear-selection'){selectedSettle.clear();$('[data-select-settle]').forEach(c=>c.checked=false);updateSelection();}
   if(act==='open-notifications')$('#pbws-bell')?.click();
   if(act==='discard-sale-draft')await discardSaleDraft();
   if(act==='ws-receipt')await openWSReceiptById(btn.dataset.id);
@@ -944,12 +1012,16 @@ document.addEventListener('click',async e=>{
   if(act==='download-report-pdf')await exportReportPDF();
  }catch(err){toast(explain(err),'error');}
 });
+document.addEventListener('input',e=>{if(e.target.id==='sales-query'){saleQuery=e.target.value;applySearchFilters();}if(e.target.id==='settlements-query'){settleQuery=e.target.value;applySearchFilters();}});
 document.addEventListener('change',e=>{
+ if(e.target.id==='sales-month'){saleMonth=e.target.value;applySearchFilters();return;}
+ if(e.target.id==='sales-state'){saleState=e.target.value;applySearchFilters();return;}
+ if(e.target.id==='settlements-state'){settleState=e.target.value;applySearchFilters();return;}
  if(e.target.id==='feedback-filter'){feedbackFilter=e.target.value;render();return;}
  if(e.target.id==='settlement-month'){settlementMonth=e.target.value;selectedSettle.clear();render();return;}
  if(e.target.matches('[data-select-settle]')){
   const id=e.target.dataset.selectSettle;
-  if(e.target.checked)selectedSettle.add(id);else selectedSettle.delete(id);
+  if(e.target.checked)selectedSettle.add(id);else selectedSettle.delete(id);updateSelection();
  }
  if(e.target.id==='report-type'){
    reportMode=e.target.value;report=null;reportSelection=null;
@@ -1187,6 +1259,9 @@ function openResolveFinancialReview(item){
  });
 }
 
+function paymentSummary(cash,vale,credit,extra,left){
+ return '<div class="payment-summary"><strong>Resumo do acerto</strong>'+line('Dinheiro recebido agora',brl(cash))+line('Vale descontado',brl(vale))+line('Crédito utilizado',brl(credit))+line('Novo crédito',brl(extra))+line('Saldo restante',brl(left))+'</div>';
+}
 function openSettlement(s) {
  if(!canPay())return toast('Somente Sandro ou administrador podem gerenciar acertos.','error');
  if(!s)return;
@@ -1225,7 +1300,7 @@ function openSettlement(s) {
  function readMoney(name){const n=Number(singleForm.elements[name].value);return Number.isFinite(n)&&n>=0?Math.round(n*100):0;}
  function previewSingle(){if(action.value!=='payment')return;const cash=readMoney('amount'),vale=readMoney('vale'),credit=readMoney('credit'),due=remaining(s);
  const extra=Math.max(0,cash+vale+credit-due),left=Math.max(0,due-cash-vale-credit);
- $('#single-credit-preview').textContent='Recebido: '+brl(cash)+' · Vale: '+brl(vale)+' · Crédito usado: '+brl(credit)+' · Crédito novo: '+brl(extra)+' · Falta: '+brl(left);}
+ $('#single-credit-preview').innerHTML=paymentSummary(cash,vale,credit,extra,left);}
  singleForm.addEventListener('input',e=>{if(['vale','credit'].includes(e.target.name))singleForm.elements.amount.value=fromCents(Math.max(0,remaining(s)-readMoney('vale')-readMoney('credit')));previewSingle();});
  previewSingle();
  $('#settlement-form').addEventListener('submit',e=>{
@@ -1244,7 +1319,7 @@ function openSettlement(s) {
    if(v>availableVales()||c>creditBalance()||v+c>remaining(s)||value+v+c<=0)return toast('Confira os descontos e os saldos disponíveis.','error');
    const extra=Math.max(0,value+v+c-remaining(s));
    if(extra&&c)return toast('Se há pagamento a mais, deixe o crédito usado em zero.','error');
-   if(extra&&!confirm('Confirmar pagamento e guardar '+brl(extra)+' de crédito para Wanderson?'))return;
+   if(!confirm('Confirmar acerto?\nDinheiro recebido: '+brl(value)+'\nVale: '+brl(v)+'\nCrédito utilizado: '+brl(c)+'\nNovo crédito: '+brl(extra)+'\nSaldo restante: '+brl(Math.max(0,remaining(s)-value-v-c))))return;
    void runRpc('pay_used_settlement_with_credit',{p_settlement_id:s.id,p_cash_cents:value,p_vale_cents:v,p_credit_cents:c,p_reason:d.reason||null},extra?'Acerto confirmado. Crédito de '+brl(extra)+' registrado.':'Acerto atualizado. Dinheiro, vale e crédito registrados.');return;
   }
   void runRpc('manage_used_settlement',{p_settlement_id:s.id,p_action:d.action,p_amount_cents:value,p_reason:d.reason||null},'Acerto atualizado com registro de auditoria.');
@@ -1394,18 +1469,20 @@ function openExpense(x=null,historical=false){
 async function fetchReport(){
  if(!api||!ready)return;
  let period;try{period=reportWindow();}catch(err){return toast(explain(err),'error');}
+ const request=++reportRequest,requestApi=api,requestUser=user?.id;
  const slot=$('#monthly-report');
- if(slot)slot.innerHTML='<div class="loading"><span class="loader"></span> Consultando relatório...</div>';
+ if(slot&&!report)slot.innerHTML='<div class="loading"><span class="loader"></span> Consultando relatório...</div>';
  try{
   const {data,error}=await api.rpc('get_power_ws_period_report',{
     p_start:period.start,p_end:period.endExclusive
   });
   if(error)throw error;
   const active=reportWindow();
-  if(current!=='reports'||active.start!==period.start||active.endExclusive!==period.endExclusive)return;
-  report=data;reportSelection=period;render();
+  if(request!==reportRequest||api!==requestApi||user?.id!==requestUser||current!=='reports'||active.start!==period.start||active.endExclusive!==period.endExclusive)return;
+  report=data;reportSelection=period;const target=$('#monthly-report');if(target)target.innerHTML=reportSummary(report,period);
  }catch(err){
-  if(slot)slot.innerHTML='<div class="note error">'+esc(explain(err))+'</div>';
+  if(request!==reportRequest||api!==requestApi||current!=='reports')return;
+  if(slot&&slot.isConnected)slot.innerHTML='<div class="note error">'+esc(explain(err))+'</div>';
   toast(explain(err),'error');
  }
 }
